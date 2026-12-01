@@ -167,7 +167,7 @@ def _cast(t, op):
         # If we are casting to Date then simulate what all other engines
         # understand to be a Date, which is without the time element.
         return sa.func.cast(sa.func.TRUNC(sa_arg), sa.types.Date)
-    elif arg_dtype.is_decimal() and typ.is_float64():
+    elif (arg_dtype.is_decimal() or arg_dtype.is_float32()) and typ.is_float64():
         return sa.func.cast(sa_arg, sa.dialects.oracle.BINARY_DOUBLE)
     elif arg_dtype.is_decimal() and typ.is_float32():
         return sa.func.cast(sa_arg, sa.dialects.oracle.BINARY_FLOAT)
@@ -301,8 +301,11 @@ def _reduce_tokens(tokens, arg):
                     _reduce_tokens(new_tokens, arg),
                 )
             elif token == "%e":
-                # pad with spaces instead of zeros
-                value = sa.func.replace(sa.func.to_char(arg, "DD"), "0", " ")
+                # Day of the month padded with a space instead of a zero. Only the
+                # leading zero is removed so that 10, 20 and 30 are left intact.
+                value = sa.func.lpad(
+                    sa.func.ltrim(sa.func.to_char(arg, "DD"), "0"), 2, " "
+                )
 
             reduced += [
                 sa.func.to_char(arg, "".join(curtokens)),
@@ -426,7 +429,9 @@ def _literal(t, op):
     dtype = op.dtype
     value = op.value
 
-    if dtype.is_interval():
+    if value is None:
+        return sa.null()
+    elif dtype.is_interval():
         return sa.literal_column(f"INTERVAL '{value} {dtype.resolution}'")
     elif isinstance(dtype, dt.Set):
         return list(map(sa.literal, value))

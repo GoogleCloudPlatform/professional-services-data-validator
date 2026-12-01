@@ -332,3 +332,17 @@ def test_null_decimal_literal():
             TeradataCompiler.to_ast(expr.op()).queries[0]._translate(expr.op())
         )
         assert str(teradata_res) == "NULL"
+
+
+def test_sum_decimal_dtype_preserves_scale(module_under_test):
+    t = ibis.table(
+        [
+            ("d0", "decimal(38, 0)"),
+            ("d1", "decimal(10, 1)"),
+            ("d5", "decimal(20, 5)"),
+        ],
+        name="t",
+    )
+    assert t.d0.sum().type() == ibis.dtype("decimal(38, 0)")
+    assert t.d1.sum().type() == ibis.dtype("decimal(38, 1)")
+    assert t.d5.sum().type() == ibis.dtype("decimal(38, 5)")

@@ -44,6 +44,7 @@ from tests.system.data_sources.test_bigquery import BQ_CONN
 TERADATA_USER = os.getenv("TERADATA_USER", "udf")
 TERADATA_PASSWORD = os.getenv("TERADATA_PASSWORD")
 TERADATA_HOST = os.getenv("TERADATA_HOST")
+TERADATA_PORT = os.getenv("TERADATA_PORT", "1025")
 PROJECT_ID = os.getenv("PROJECT_ID")
 
 CONN = {
@@ -51,7 +52,7 @@ CONN = {
     "host": TERADATA_HOST,
     "user_name": TERADATA_USER,
     "password": TERADATA_PASSWORD,
-    "port": 1025,
+    "port": int(TERADATA_PORT),
 }
 
 
@@ -1158,7 +1159,7 @@ def test_connections_add(caplog, tmp_path, monkeypatch):
         "--password",
         TERADATA_PASSWORD,
         "--port",
-        "1025",
+        TERADATA_PORT,
         # connect_timeout is a harmless setting we can use to exercise --json-params.
         "--json-params",
         '{ "connect_timeout": "1000" }',

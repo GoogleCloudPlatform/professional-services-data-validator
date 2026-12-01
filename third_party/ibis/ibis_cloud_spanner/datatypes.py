@@ -19,6 +19,7 @@ from google.cloud.spanner_v1.types import Type, TypeCode, StructType
 
 _DTYPE_TO_IBIS_TYPE = {
     TypeCode.INT64: dt.int64,
+    TypeCode.FLOAT32: dt.float32,
     TypeCode.FLOAT64: dt.double,
     TypeCode.BOOL: dt.boolean,
     TypeCode.STRING: dt.string,
@@ -32,11 +33,18 @@ _DTYPE_TO_IBIS_TYPE = {
 
 def dtype_from_spanner_field(field: Type) -> dt.DataType:
     """Convert Spanner `Type` to an ibis type."""
-    typ = TypeCode(field.code)
+    code = field.code
+    try:
+        typ = TypeCode(code)
+    except ValueError:
+        # A type newer than the installed google-cloud-spanner arrives as a raw int.
+        raise TypeError(f"Unsupported Spanner data type: {code}") from None
     if typ == TypeCode.ARRAY:
-        ibis_type = dt.Array(field.array_element_type)
-    ibis_type = _DTYPE_TO_IBIS_TYPE.get(typ, typ)
-    return ibis_type
+        return dt.Array(dtype_from_spanner_field(field.array_element_type))
+    try:
+        return _DTYPE_TO_IBIS_TYPE[typ]
+    except KeyError:
+        raise TypeError(f"Unsupported Spanner data type: {typ.name}") from None
 
 
 def schema_from_spanner(fields: List[StructType.Field]) -> sch.Schema:
