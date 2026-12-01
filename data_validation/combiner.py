@@ -316,7 +316,9 @@ def generate_report(
             schema as the report table.
     """
 
-    # This line was introduced in PR 1465. Is it necessary
+    # Source and target queries are built from the same validation aliases so their column
+    # names must match. Fail clearly here rather than with a KeyError, or by silently
+    # ignoring an extra target column, when joining and comparing columns by name below.
     _check_schema_names(source_table, target_table)
     join_on_fields = tuple(join_on_fields)
     result_table = join_and_unpivot(
