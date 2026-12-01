@@ -49,19 +49,22 @@ pytestmark = pytest.mark.flaky(
 )
 
 SYBASE_HOST = os.getenv("SYBASE_HOST", "127.0.0.1")
+SYBASE_PORT = os.getenv("SYBASE_PORT", "5000")
 SYBASE_USER = os.getenv("SYBASE_USER", "sqlserver")
 SYBASE_PASSWORD = os.getenv("SYBASE_PASSWORD")
 SYBASE_DATABASE = os.getenv("SYBASE_DATABASE", "master")
 SYBASE_ODBC_DRIVER = os.getenv("SYBASE_ODBC_DRIVER", "FreeTDS")
+SYBASE_QUERY = os.getenv("SYBASE_QUERY", '{"autocommit": "True"}')
 PROJECT_ID = os.getenv("PROJECT_ID")
 CONN = {
     consts.SOURCE_TYPE: consts.SOURCE_TYPE_SYBASE,
     "host": SYBASE_HOST,
+    "port": int(SYBASE_PORT),
     "user": SYBASE_USER,
     "password": SYBASE_PASSWORD,
     "database": SYBASE_DATABASE,
     "odbc_driver": SYBASE_ODBC_DRIVER,
-    "query": '{"autocommit": "True", "tds_version":"5.0"}',
+    "query": SYBASE_QUERY,
 }
 
 # Expected result from partitioning table on 3 keys, 9 partitions
@@ -839,6 +842,8 @@ def test_connections_add(caplog, tmp_path, monkeypatch):
     conn_args = [
         "--host",
         SYBASE_HOST,
+        "--port",
+        SYBASE_PORT,
         "--user",
         SYBASE_USER,
         "--password",
@@ -848,7 +853,7 @@ def test_connections_add(caplog, tmp_path, monkeypatch):
         "--odbc-driver",
         SYBASE_ODBC_DRIVER,
         "--query",
-        '{"autocommit": "True", "tds_version":"5.0"}',
+        SYBASE_QUERY,
     ]
     connections_add_test(
         caplog, consts.SOURCE_TYPE_SYBASE, conn_args, tmp_path, monkeypatch
