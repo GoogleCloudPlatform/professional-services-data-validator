@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from third_party.ibis.ibis_addon.literals import format_decimal_literal
+
 
 def format_hashbytes(translator, op):
     arg = translator.translate(op.arg)
@@ -76,7 +78,7 @@ def format_literal(translator, op):
     """Format literals for BigQuery SQL.
 
     Fixes Decimal literal rendering in BigQuery by:
-    1. Using standard fixed-point string representation (format(v, 'f')) instead of
+    1. Using a fixed-point string without trailing fractional zeros instead of
        scientific notation strings (e.g. 3.23E+29) which BigQuery cannot parse.
     2. Choosing BIGNUMERIC when precision > 38, scale > 9, or integer digits > 29,
        which exceed standard BigQuery NUMERIC bounds.
@@ -93,7 +95,7 @@ def format_literal(translator, op):
             prefix = "-" * value.is_signed()
             return f"CAST('{prefix}inf' AS FLOAT64)"
         else:
-            val_str = format(value, "f")
+            val_str = format_decimal_literal(value)
             parts = val_str.lstrip("-").split(".")
             int_len = len(parts[0])
             frac_len = len(parts[1]) if len(parts) > 1 else 0

@@ -26,6 +26,7 @@ from ibis.backends.base.sql.alchemy.registry import _literal as base_literal
 
 from ibis.backends.base.sql.alchemy import get_sqla_table
 from ibis.backends.base.sql.alchemy.registry import get_col
+from third_party.ibis.ibis_addon.literals import format_decimal_literal
 from third_party.ibis.ibis_mssql import registry as mssql_registry
 
 
@@ -219,7 +220,7 @@ def sa_literal(t, op):
         value = value.replace(tzinfo=None)
         return sa.literal(value)
     elif dtype.is_decimal() or isinstance(value, decimal.Decimal):
-        return sa.literal_column(format(value, "f"))
+        return sa.literal_column(format_decimal_literal(value))
     else:
         return base_literal(t, op)
 

@@ -22,6 +22,8 @@ from ibis.backends.base.sql.alchemy import (
 from ibis.backends.base.sql.alchemy.registry import get_col
 from ibis.backends.base.sql.alchemy.registry import _cast as sa_fixed_cast
 
+from third_party.ibis.ibis_addon.literals import format_decimal_literal
+
 
 def sa_format_literal(t, op):
     dtype = op.dtype
@@ -35,7 +37,7 @@ def sa_format_literal(t, op):
     elif isinstance(dtype, dt.Set):
         return list(map(sa.literal, value))
     elif dtype.is_decimal() or isinstance(value, decimal.Decimal):
-        return sa.literal_column(format(value, "f"))
+        return sa.literal_column(format_decimal_literal(value))
     else:
         return sa.literal(value)
 

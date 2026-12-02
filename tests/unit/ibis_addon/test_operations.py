@@ -305,12 +305,63 @@ def test_sybase_decimal_literal_compiles_without_scientific_notation():
 def test_teradata_decimal_literal_compiles():
     schema = ibis.schema({"id": dt.Decimal(38, 0)})
     t = ibis.table(schema, name="dvt_large_decimals")
-    vals = [decimal.Decimal("5.234567890123457E+29")]
+    vals = [
+        decimal.Decimal("523456789012345678901234567891"),
+        decimal.Decimal("5.2E+3"),
+        decimal.Decimal("12.3400"),
+    ]
     expr = t.filter(t.id.isin(vals))
 
     sql = TeradataCompiler.to_ast(expr.op()).queries[0].compile()
     assert "Decimal(" not in sql
-    assert "523456789012345700000000000000" in sql
+    assert "E+" not in sql
+    assert "523456789012345678901234567891" in sql
+    assert "5200" in sql
+    assert "12.34" in sql
+    assert "12.3400" not in sql
+
+
+def test_bigquery_decimal_literal_trims_trailing_zeros():
+    """PyArrow returns BIGNUMERIC values with 38 fractional digits, literals should not."""
+    schema = ibis.schema({"id": dt.Decimal(76, 38)})
+    t = ibis.table(schema, name="dvt_large_decimals")
+    vals = [
+        decimal.Decimal(
+            "323456789012345678901234567891.00000000000000000000000000000000000000"
+        ),
+    ]
+
+    sql = str(BigQueryCompiler().to_sql(t.filter(t.id.isin(vals))))
+
+    assert "BIGNUMERIC '323456789012345678901234567891'" in sql
+    assert "323456789012345678901234567891.0" not in sql
+
+
+def test_mssql_decimal_literal_trims_trailing_zeros():
+    schema = ibis.schema({"id": dt.Decimal(38, 0)})
+    t = ibis.table(schema, name="dvt_large_decimals")
+    vals = [
+        decimal.Decimal("223456789012345678901234567890.000000000"),
+        decimal.Decimal("5.2E+3"),
+    ]
+    expr = t.filter(t.id.isin(vals))
+
+    ast = MsSqlCompiler.to_ast(expr.op())
+    query = ast.queries[0]
+    metadata = sa.MetaData()
+    sa_t = sa.Table("dvt_large_decimals", metadata, sa.Column("id", sa.DECIMAL(38, 0)))
+    query.context.set_ref(t.op(), sa_t)
+
+    w = query._translate(query.where[0])
+    compiled = str(
+        w.compile(
+            dialect=sa.dialects.mssql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "223456789012345678901234567890," in compiled
+    assert "223456789012345678901234567890.0" not in compiled
+    assert "5200" in compiled
+    assert "E+" not in compiled
 
 
 def test_null_decimal_literal():
