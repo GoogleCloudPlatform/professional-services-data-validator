@@ -292,3 +292,49 @@ def test_compile_tuple_in_non_finite_decimal_raises():
     table = ibis.table([("id", "decimal(38, 0)"), ("col2", "string")], name="t")
     with pytest.raises(ValueError, match="non-finite"):
         ff.compile(table)
+
+
+def test_compile_tuple_in_decimals_googlesql():
+    """BigQuery and Spanner need typed NUMERIC/BIGNUMERIC literals in tuple IN filters.
+
+    GoogleSQL parses unquoted decimal-point literals as FLOAT64 (losing precision) and
+    rejects unquoted integers beyond INT64.
+    """
+    rows = [
+        (decimal.Decimal("323456789012345678901234567891"), "a"),  # 30 int digits
+        (decimal.Decimal("12345678901234567890123456789"), "b"),  # 29 int digits
+        (decimal.Decimal("12.3400"), "c"),
+        (decimal.Decimal("0.1234567891"), "d"),  # 10 fractional digits
+        (decimal.Decimal("-5.2E+3"), "e"),
+    ]
+    table = ibis.table([("id", "decimal(76, 38)"), ("col2", "string")], name="t")
+
+    expected = {
+        "bigquery": [
+            "(BIGNUMERIC '323456789012345678901234567891', 'a')",
+            "(NUMERIC '12345678901234567890123456789', 'b')",
+            "(NUMERIC '12.34', 'c')",
+            "(BIGNUMERIC '0.1234567891', 'd')",
+            "(NUMERIC '-5200', 'e')",
+        ],
+        # Spanner has no BIGNUMERIC type.
+        "spanner": [
+            "(NUMERIC '323456789012345678901234567891', 'a')",
+            "(NUMERIC '12345678901234567890123456789', 'b')",
+            "(NUMERIC '12.34', 'c')",
+            "(NUMERIC '0.1234567891', 'd')",
+            "(NUMERIC '-5200', 'e')",
+        ],
+    }
+    for backend_name, expected_tuples in expected.items():
+        mock_client = mock.MagicMock()
+        mock_client.name = backend_name
+        mock_client.dvt_tuple_in_supported.return_value = True
+
+        ff = FilterField.composite_isin(mock_client, ["id", "col2"], rows)
+        sql_str = str(ff.compile(table))
+
+        for expected_tuple in expected_tuples:
+            assert expected_tuple in sql_str, (backend_name, sql_str)
+        if backend_name == "spanner":
+            assert "BIGNUMERIC" not in sql_str

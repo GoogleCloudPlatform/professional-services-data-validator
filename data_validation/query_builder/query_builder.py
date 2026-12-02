@@ -21,6 +21,7 @@ from data_validation.util import list_to_sublists
 from ibis.expr.types import StringScalar
 from third_party.ibis.ibis_addon import api, operations
 from third_party.ibis.ibis_addon.literals import format_decimal_literal
+from third_party.ibis.ibis_bigquery import registry as bigquery_registry
 
 
 class AggregateField(object):
@@ -264,6 +265,19 @@ class FilterField(object):
         else:
             return f"'{str(v)}'"
 
+    @staticmethod
+    def _format_decimal_literal(v: decimal.Decimal, backend_name: str) -> str:
+        """Format a Decimal for raw tuple IN SQL without losing precision.
+
+        GoogleSQL (BigQuery, Spanner) parses unquoted decimal-point literals as FLOAT64
+        and rejects unquoted integers beyond INT64, so those engines need typed literals.
+        """
+        if backend_name == "bigquery":
+            return bigquery_registry.format_numeric_literal(v)
+        elif backend_name == "spanner":
+            return bigquery_registry.format_numeric_literal(v, allow_bignumeric=False)
+        return format_decimal_literal(v)
+
     def _compile_tuple_in(self, ibis_table):
         cols_str = f"({', '.join(self.left)})"
         formatted_tuples = []
@@ -279,7 +293,8 @@ class FilterField(object):
                     backend_name = getattr(self, "left_field", "")
                     vals.append(FilterField._format_date_literal(v, backend_name))
                 elif isinstance(v, decimal.Decimal):
-                    vals.append(format_decimal_literal(v))
+                    backend_name = getattr(self, "left_field", "")
+                    vals.append(FilterField._format_decimal_literal(v, backend_name))
                 else:
                     vals.append(str(v))
             formatted_tuples.append(f"({', '.join(vals)})")
