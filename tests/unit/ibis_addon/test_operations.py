@@ -471,6 +471,39 @@ def test_mssql_non_finite_decimal_literal_not_bare_identifier():
         assert str(compiled.params["param_1"]) == v
 
 
+@pytest.mark.parametrize(
+    "value,dtype,expected",
+    [
+        # NULLs fall through to the upstream formatter.
+        (None, dt.Decimal(38, 9), "CAST(NULL AS NUMERIC)"),
+        (None, dt.Decimal(76, 38), "CAST(NULL AS BIGNUMERIC)"),
+        (None, None, "NULL"),
+        # Non-finite values cannot be NUMERIC/BIGNUMERIC so are cast to FLOAT64.
+        (decimal.Decimal("NaN"), None, "CAST('NaN' AS FLOAT64)"),
+        (decimal.Decimal("Infinity"), None, "CAST('inf' AS FLOAT64)"),
+        (decimal.Decimal("-Infinity"), None, "CAST('-inf' AS FLOAT64)"),
+        # NUMERIC holds at most 29 integer digits.
+        (decimal.Decimal("1" * 29), None, "NUMERIC '" + "1" * 29 + "'"),
+        (decimal.Decimal("1" * 30), None, "BIGNUMERIC '" + "1" * 30 + "'"),
+        (decimal.Decimal("-" + "1" * 29), None, "NUMERIC '-" + "1" * 29 + "'"),
+        (decimal.Decimal("-" + "1" * 30), None, "BIGNUMERIC '-" + "1" * 30 + "'"),
+        # NUMERIC holds at most 9 fractional digits.
+        (decimal.Decimal("0." + "1" * 9), None, "NUMERIC '0." + "1" * 9 + "'"),
+        (decimal.Decimal("0." + "1" * 10), None, "BIGNUMERIC '0." + "1" * 10 + "'"),
+        (decimal.Decimal("-0." + "1" * 10), None, "BIGNUMERIC '-0." + "1" * 10 + "'"),
+        # The literal's type can force BIGNUMERIC for a value that would fit NUMERIC.
+        (decimal.Decimal("1"), dt.Decimal(39, 0), "BIGNUMERIC '1'"),
+        (decimal.Decimal("1.5"), dt.Decimal(38, 10), "BIGNUMERIC '1.5'"),
+        (decimal.Decimal("1.5"), dt.Decimal(38, 9), "NUMERIC '1.5'"),
+    ],
+)
+def test_bigquery_format_literal_branches(value, dtype, expected):
+    lit = ibis.literal(value) if dtype is None else ibis.literal(value, type=dtype)
+    sql = str(BigQueryCompiler().to_sql(lit.name("x")))
+    # Match the whole select expression because NUMERIC is a substring of BIGNUMERIC.
+    assert f"SELECT {expected} AS `x`" in sql
+
+
 def test_null_decimal_literal():
     expr = ibis.literal(None, type=dt.Decimal(10, 2))
     # Test that compiling NULL decimal literal does not raise TypeError

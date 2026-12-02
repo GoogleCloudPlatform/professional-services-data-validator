@@ -1153,3 +1153,20 @@ def test_prepare_pk_filter_values_oracle_case_insensitivity(module_under_test):
         is_binary=False,
     )
     assert result == ["ALG001    ", "ALG002    "]
+
+
+def test_prepare_pk_filter_values_oracle_padded_char_with_null(module_under_test):
+    """Nulls in an Oracle padded CHAR key stay None rather than being padded."""
+    oracle_client = mock.MagicMock()
+    oracle_client.name = "oracle"
+    oracle_client.is_char_type_padded.return_value = True
+
+    result = module_under_test.DataValidation._prepare_pk_filter_values(
+        values=["ALG001", None],
+        col_type=dt.string,
+        client=oracle_client,
+        raw_data_types={"course_id": ("CHAR", "CHAR", 10, 10, 10, 0, True)},
+        col_name="course_id",
+        is_binary=False,
+    )
+    assert result == ["ALG001    ", None]
