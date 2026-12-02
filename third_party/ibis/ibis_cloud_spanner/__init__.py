@@ -191,7 +191,14 @@ class Backend(BaseSQLBackend):
             database: The Spanner database id to query, defaults to the connected database.
                 find-tables passes each name from list_databases() which are database ids.
         """
-        db = self.instance.database(database or self.dataset_id)
+        # Reuse the Database created at connect time when possible. Database objects own a
+        # session pool and a multiplexed session (with a maintenance thread), creating one
+        # per call adds a CreateSession RPC and a lingering thread.
+        db = (
+            self.database_name
+            if not database or database == self.database_name.database_id
+            else self.instance.database(database)
+        )
         with db.snapshot() as snapshot:
             tables = [row[0] for row in snapshot.execute_sql(query)]
 

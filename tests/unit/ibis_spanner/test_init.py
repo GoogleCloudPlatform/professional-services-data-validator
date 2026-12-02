@@ -153,16 +153,18 @@ def test_list_tables_queries():
     ],
 )
 @pytest.mark.parametrize(
-    "database,expected_database",
+    "database,expect_new_database",
     [
-        (None, SPANNER_CONN_CONFIG["database_id"]),
+        # The connected database is reused, no new Database object is created.
+        (None, False),
+        (SPANNER_CONN_CONFIG["database_id"], False),
         # find-tables passes database ids from list_databases() or --allowed-schemas.
-        ("other-database", "other-database"),
+        ("other-database", True),
     ],
 )
 @mock.patch("third_party.ibis.ibis_cloud_spanner.spanner.Client")
 def test_list_tables(
-    mock_client_class, method, expected_query, database, expected_database
+    mock_client_class, method, expected_query, database, expect_new_database
 ):
     """Table lists come from an information_schema data query, not the Admin API."""
     mock_snapshot = _mock_spanner_client(mock_client_class, [["GOOGLE_STANDARD_SQL"]])
@@ -170,7 +172,16 @@ def test_list_tables(
     mock_instance = mock_client_class.return_value.instance.return_value
     mock_instance.database.reset_mock()
     mock_snapshot.execute_sql.reset_mock()
-    mock_snapshot.execute_sql.return_value = iter(
+    # A Database created for another database id gets its own mocked snapshot.
+    other_database = mock.MagicMock()
+    mock_instance.database.return_value = other_database
+    other_snapshot = other_database.snapshot.return_value.__enter__.return_value
+    expected_snapshot, unused_snapshot = (
+        (other_snapshot, mock_snapshot)
+        if expect_new_database
+        else (mock_snapshot, other_snapshot)
+    )
+    expected_snapshot.execute_sql.return_value = iter(
         [["dvt_core_types"], ["dvt_core_types_vw"]]
     )
 
@@ -178,10 +189,15 @@ def test_list_tables(
         "dvt_core_types",
         "dvt_core_types_vw",
     ]
-    mock_instance.database.assert_called_once_with(expected_database)
-    mock_snapshot.execute_sql.assert_called_once_with(expected_query)
+    if expect_new_database:
+        mock_instance.database.assert_called_once_with(database)
+    else:
+        mock_instance.database.assert_not_called()
+    expected_snapshot.execute_sql.assert_called_once_with(expected_query)
+    unused_snapshot.execute_sql.assert_not_called()
     # Database.list_tables() calls the Admin API and excludes views.
-    mock_instance.database.return_value.list_tables.assert_not_called()
+    other_database.list_tables.assert_not_called()
+    ibis_client.database_name.list_tables.assert_not_called()
 
 
 @pytest.mark.parametrize("method", ["list_tables", "dvt_list_tables"])
