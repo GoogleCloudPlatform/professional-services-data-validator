@@ -236,12 +236,12 @@ def test_bigquery_decimal_literal_compiles_without_scientific_notation():
     sql_large = str(BigQueryCompiler().to_sql(t.filter(t.id.isin(large_vals))))
     sql_small = str(BigQueryCompiler().to_sql(t.filter(t.small_dec.isin(small_vals))))
 
-    assert "323456789012345678901234567890" in sql_large
-    assert "BIGNUMERIC" in sql_large
+    assert "BIGNUMERIC '323456789012345678901234567890'" in sql_large
     assert "E+" not in sql_large
 
-    assert "123.456" in sql_small
-    assert "NUMERIC" in sql_small
+    # "NUMERIC" is a substring of "BIGNUMERIC" so check both.
+    assert "NUMERIC '123.456'" in sql_small
+    assert "BIGNUMERIC" not in sql_small
 
 
 @pytest.mark.skipif(Db2Compiler is None, reason=DB2_SKIP_REASON)
@@ -311,7 +311,9 @@ def test_teradata_decimal_literal_compiles():
     vals = [
         decimal.Decimal("523456789012345678901234567891"),
         decimal.Decimal("5.2E+3"),
-        decimal.Decimal("12.3400"),
+        # Untyped literals are normalized by Ibis, typed literals are quantized to the
+        # type's scale, so this reaches the formatter as Decimal("12.3400").
+        ibis.literal(decimal.Decimal("12.34"), type=dt.Decimal(38, 4)),
     ]
     expr = t.filter(t.id.isin(vals))
 
@@ -321,33 +323,50 @@ def test_teradata_decimal_literal_compiles():
     assert "523456789012345678901234567891" in sql
     assert "5200" in sql
     assert "12.34" in sql
-    assert "12.3400" not in sql
+    assert "12.340" not in sql
 
 
 def test_bigquery_decimal_literal_trims_trailing_zeros():
-    """PyArrow returns BIGNUMERIC values with 38 fractional digits, literals should not."""
-    schema = ibis.schema({"id": dt.Decimal(76, 38)})
-    t = ibis.table(schema, name="dvt_large_decimals")
-    vals = [
-        decimal.Decimal(
-            "323456789012345678901234567891.00000000000000000000000000000000000000"
-        ),
-    ]
+    """Typed decimal literals carry trailing zeros to the formatter, literals should not.
 
-    sql = str(BigQueryCompiler().to_sql(t.filter(t.id.isin(vals))))
+    Untyped literals (e.g. t.id.isin([Decimal(...)])) are normalized by Ibis before they
+    reach the formatter, so typed literals are needed to exercise the trimming.
+    """
+    t = ibis.table(
+        ibis.schema({"id": dt.Decimal(76, 38), "small_dec": dt.Decimal(38, 9)}),
+        name="dvt_large_decimals",
+    )
+    big = ibis.literal(
+        decimal.Decimal("323456789012345678901234567891"), type=dt.Decimal(76, 38)
+    )
+    small = ibis.literal(decimal.Decimal("12.34"), type=dt.Decimal(38, 9))
+    # Confirm Ibis preserved the trailing zeros, otherwise this test proves nothing.
+    assert big.op().value.as_tuple().exponent == -38
+    assert small.op().value.as_tuple().exponent == -9
+
+    sql = str(
+        BigQueryCompiler().to_sql(t.filter((t.id == big) & (t.small_dec == small)))
+    )
 
     assert "BIGNUMERIC '323456789012345678901234567891'" in sql
-    assert "323456789012345678901234567891.0" not in sql
+    assert "NUMERIC '12.34'" in sql
+    assert "BIGNUMERIC '12.34'" not in sql
+    assert "12.340" not in sql
+    assert "567891.0" not in sql
 
 
 def test_mssql_decimal_literal_trims_trailing_zeros():
     schema = ibis.schema({"id": dt.Decimal(38, 0)})
     t = ibis.table(schema, name="dvt_large_decimals")
-    vals = [
-        decimal.Decimal("223456789012345678901234567890.000000000"),
-        decimal.Decimal("5.2E+3"),
-    ]
-    expr = t.filter(t.id.isin(vals))
+    # Typed literals are quantized to the type's scale, untyped literals would be
+    # normalized by Ibis before reaching the formatter.
+    big = ibis.literal(
+        decimal.Decimal("223456789012345678901234567890"), type=dt.Decimal(38, 4)
+    )
+    small = ibis.literal(decimal.Decimal("12.34"), type=dt.Decimal(38, 9))
+    assert big.op().value.as_tuple().exponent == -4
+    assert small.op().value.as_tuple().exponent == -9
+    expr = t.filter(t.id.isin([big, small]))
 
     ast = MsSqlCompiler.to_ast(expr.op())
     query = ast.queries[0]
@@ -361,9 +380,7 @@ def test_mssql_decimal_literal_trims_trailing_zeros():
             dialect=sa.dialects.mssql.dialect(), compile_kwargs={"literal_binds": True}
         )
     )
-    assert "223456789012345678901234567890," in compiled
-    assert "223456789012345678901234567890.0" not in compiled
-    assert "5200" in compiled
+    assert "IN (223456789012345678901234567890, 12.34)" in compiled
     assert "E+" not in compiled
 
 

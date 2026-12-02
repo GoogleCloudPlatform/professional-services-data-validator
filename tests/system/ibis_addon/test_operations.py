@@ -126,9 +126,9 @@ def test_decimal_literal_bigquery(bigquery_client):
     sql_large = bigquery_client.compile(expr_large)
     sql_small = bigquery_client.compile(expr_small)
 
-    assert "323456789012345678901234567890" in sql_large
-    assert "BIGNUMERIC" in sql_large
+    assert "BIGNUMERIC '323456789012345678901234567890'" in sql_large
     assert "E+" not in sql_large
 
-    assert "123.456" in sql_small
-    assert "NUMERIC" in sql_small
+    # "NUMERIC" is a substring of "BIGNUMERIC" so check both.
+    assert "NUMERIC '123.456'" in sql_small
+    assert "BIGNUMERIC" not in sql_small
