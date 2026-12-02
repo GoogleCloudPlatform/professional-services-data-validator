@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import decimal
 import json
 import logging
 import warnings
@@ -131,34 +130,21 @@ class DataValidation(object):
 
     @staticmethod
     def _prepare_pk_filter_values(
-        values,
+        values: list,
         col_type,
         client,
         raw_data_types: dict,
         col_name: str,
         is_binary: bool,
-    ):
-        """Format and coerce sampled PK values for query filtering across backends."""
+    ) -> list:
+        """Format sampled PK values for query filtering on a specific backend.
+
+        values is a list of Python values from pyarrow.ChunkedArray.to_pylist(), nulls are None.
+        """
         if is_binary:
+            # For binary ids we have a list of hex strings, each needs to be cast back to binary.
             return [
-                ibis.literal(_).cast("binary") if not pandas.isna(_) else _
-                for _ in values
-            ]
-        elif col_type.is_decimal():
-            # Ensure sampled primary key values are preserved as decimal.Decimal
-            # (e.g. converting ints, floats, or numeric strings returned by drivers)
-            # without float precision loss or scientific notation formatting issues in filters.
-            return [
-                (
-                    _
-                    if isinstance(_, decimal.Decimal)
-                    else (
-                        decimal.Decimal(str(_))
-                        if not pandas.isna(_) and isinstance(_, (int, float, str))
-                        else _
-                    )
-                )
-                for _ in values
+                ibis.literal(_).cast("binary") if _ is not None else _ for _ in values
             ]
         elif (
             col_type.is_string()
@@ -174,7 +160,7 @@ class DataValidation(object):
                 )
                 for key_value in values
             ]
-        return values
+        return list(values)
 
     def _add_random_row_filter(self):
         """Add random row filters to the validation builder."""
@@ -232,23 +218,22 @@ class DataValidation(object):
                     **{source_pk_column: query[source_pk_column].rstrip()}
                 )
 
-        random_rows = self.config_manager.source_client.execute(query)
-        if len(random_rows) == 0:
+        # Fetch with PyArrow, in the same way as validation queries, to avoid pandas
+        # coercing values (e.g. large decimals to float or integers with nulls to float).
+        random_rows = self.config_manager.source_client.to_pyarrow(query)
+        if random_rows.num_rows == 0:
             return
 
-        if len(source_pk_columns) == 1:
-            source_pk_column = source_pk_columns[0]
-            target_pk_column = target_pk_columns[0]
-            raw_values = list(random_rows[source_pk_column])
-            is_bin = source_pk_column in binary_cols
-            col_type = query[source_pk_column].type()
-
+        def _prepare_column(src_col: str, tgt_col: str) -> tuple:
+            raw_values = random_rows[src_col].to_pylist()
+            is_bin = src_col in binary_cols
+            col_type = query[src_col].type()
             source_values = self._prepare_pk_filter_values(
                 raw_values,
                 col_type,
                 self.config_manager.source_client,
                 self.config_manager.get_source_raw_data_types(),
-                source_pk_column,
+                src_col,
                 is_bin,
             )
             target_values = self._prepare_pk_filter_values(
@@ -256,8 +241,16 @@ class DataValidation(object):
                 col_type,
                 self.config_manager.target_client,
                 self.config_manager.get_target_raw_data_types(),
-                target_pk_column,
+                tgt_col,
                 is_bin,
+            )
+            return source_values, target_values
+
+        if len(source_pk_columns) == 1:
+            source_pk_column = source_pk_columns[0]
+            target_pk_column = target_pk_columns[0]
+            source_values, target_values = _prepare_column(
+                source_pk_column, target_pk_column
             )
 
             filter_field = {
@@ -270,40 +263,23 @@ class DataValidation(object):
 
             self.validation_builder.add_filter(filter_field)
         else:
-            source_df = random_rows[source_pk_columns].copy()
-            col_map = dict(zip(source_pk_columns, target_pk_columns))
-            target_df = source_df.rename(columns=col_map)
-
-            for src_col, tgt_col in zip(source_pk_columns, target_pk_columns):
-                is_bin = src_col in binary_cols
-                col_type = query[src_col].type()
-
-                source_df[src_col] = self._prepare_pk_filter_values(
-                    source_df[src_col],
-                    col_type,
-                    self.config_manager.source_client,
-                    self.config_manager.get_source_raw_data_types(),
-                    src_col,
-                    is_bin,
-                )
-                target_df[tgt_col] = self._prepare_pk_filter_values(
-                    target_df[tgt_col],
-                    col_type,
-                    self.config_manager.target_client,
-                    self.config_manager.get_target_raw_data_types(),
-                    tgt_col,
-                    is_bin,
-                )
+            prepared_columns = [
+                _prepare_column(src_col, tgt_col)
+                for src_col, tgt_col in zip(source_pk_columns, target_pk_columns)
+            ]
+            # Transpose the prepared column lists into row tuples.
+            source_rows = list(zip(*(src for src, _ in prepared_columns)))
+            target_rows = list(zip(*(tgt for _, tgt in prepared_columns)))
 
             source_filter = FilterField.composite_isin(
                 self.config_manager.source_client,
                 source_pk_columns,
-                source_df,
+                source_rows,
             )
             target_filter = FilterField.composite_isin(
                 self.config_manager.target_client,
                 target_pk_columns,
-                target_df,
+                target_rows,
             )
 
             if source_filter:
