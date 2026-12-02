@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
+
 import sqlalchemy as sa
 
 from ibis.backends.base.sql.alchemy import (
@@ -36,6 +38,34 @@ def sa_format_literal(t, op):
     if is_finite_decimal_literal(op):
         return sa.literal_column(format_decimal_literal(op.value))
     return base_literal(t, op)
+
+_INLINE_STRING_LITERAL_RE = re.compile(r"[A-Za-z0-9_.#-]*")
+
+
+def _inline_int(value: int) -> sa.sql.elements.ColumnClause:
+    """Render an integer constant inline rather than as a bind parameter.
+
+    SQL Server has a 2,100 query parameter limit, so we inline internally
+    generated constants to leave room for random row primary key values.
+    """
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"Inline integer literal {value!r} is not an integer.")
+    return sa.literal_column(str(value))
+
+
+def _inline_str(value: str) -> sa.sql.elements.ColumnClause:
+    """Render a string constant inline rather than as a bind parameter.
+
+    SQL Server has a 2,100 query parameter limit, so we inline internally
+    generated constants to leave room for random row primary key values.
+    Only a restricted set of characters is permitted to protect against SQL injection.
+    """
+    if not isinstance(value, str) or not _INLINE_STRING_LITERAL_RE.fullmatch(value):
+        raise ValueError(
+            f"Inline string literal {value!r} contains invalid characters. "
+            "Only ASCII alphanumeric, underscore, hyphen, period and hash characters are allowed."
+        )
+    return sa.literal_column(f"'{value}'")
 
 
 def sa_table_column(t, op):
@@ -90,7 +120,7 @@ def strftime(translator, op):
         hasattr(arg_type, "timezone") and arg_type.timezone
     ):  # our datetime comparisons do not include timezone, so we need to cast this to Datetime which is timezone naive
         arg = sa.cast(arg, sa.types.DateTime)
-    return sa.func.convert(sa.text("VARCHAR"), arg, convert_style)
+    return sa.func.convert(sa.text("VARCHAR"), arg, _inline_int(convert_style))
 
 
 def sa_epoch_seconds(translator, op):
@@ -138,18 +168,20 @@ def sa_cast_mssql(t, op):
     arg_dtype = arg.dtype
 
     sa_arg = t.translate(arg)
+    # Constants below are inlined using _inline_int/_inline_str to avoid consuming
+    # query parameters, SQL Server has a 2,100 query parameter limit.
     # Specialize going from a binary float type to a string.
     if (arg_dtype.is_float32() or arg_dtype.is_float64()) and typ.is_string():
         # This prevents output in scientific notation, at least for my tests it did.
-        return sa.func.format(sa_arg, "G")
+        return sa.func.format(sa_arg, _inline_str("G"))
     elif arg_dtype.is_binary() and typ.is_string():
         # Binary to string cast is a "to hex" conversion for DVT.
         return sa.func.lower(
-            sa.func.convert(sa.text("VARCHAR(MAX)"), sa_arg, sa.literal(2))
+            sa.func.convert(sa.text("VARCHAR(MAX)"), sa_arg, _inline_int(2))
         )
     elif arg_dtype.is_string() and typ.is_binary():
         # Binary from string cast is a "from hex" conversion for DVT.
-        return sa.func.convert(sa.text("VARBINARY(MAX)"), sa_arg, sa.literal(2))
+        return sa.func.convert(sa.text("VARBINARY(MAX)"), sa_arg, _inline_int(2))
     # Specialize going from DECIMAL(p,s>0) to string
     elif (
         arg_dtype.is_decimal()
@@ -160,12 +192,12 @@ def sa_cast_mssql(t, op):
         scale = arg_dtype.scale
         # Considering any number of fractional digits
         format_string = f'0.{("#" * scale)}'
-        formatted_value = sa.func.format(sa_arg, format_string)
+        formatted_value = sa.func.format(sa_arg, _inline_str(format_string))
         return formatted_value
     elif arg_dtype.is_boolean() and typ.is_string():
         return sa.case(
-            (sa_arg == 0, sa.literal_column("'false'")),
-            (sa_arg == 1, sa.literal_column("'true'")),
+            (sa_arg == _inline_int(0), _inline_str("false")),
+            (sa_arg == _inline_int(1), _inline_str("true")),
             else_=sa.null(),
         )
 
