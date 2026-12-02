@@ -536,9 +536,9 @@ def test_row_validation_decimals_to_bigquery():
 def test_row_validation_large_decimals_to_bigquery():
     """Db2 to BigQuery dvt_large_decimals row validation.
     See https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/956
-    Using Decimals as primary keys with random rows does not work as outlined in
-    https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1822.
     This is testing large decimals for the primary key join column plus the hash columns.
+    Random row sampling on the large decimal primary key is included, see
+    https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1822.
     Only includes decimal(18) columns due to Db2 maximum precision for DECIMAL of 31 digits.
     """
     # Add col_data into hash value below once issue-1634 has been fixed.

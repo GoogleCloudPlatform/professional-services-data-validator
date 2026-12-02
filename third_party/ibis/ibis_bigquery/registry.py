@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from ibis.backends.bigquery.registry import _literal as base_literal
+
 from third_party.ibis.ibis_addon.literals import format_decimal_literal
 
 
@@ -83,8 +85,6 @@ def format_literal(translator, op):
     2. Choosing BIGNUMERIC when precision > 38, scale > 9, or integer digits > 29,
        which exceed standard BigQuery NUMERIC bounds.
     """
-    import ibis.backends.bigquery.registry as orig_bqr
-
     dtype = op.dtype
     value = op.value
 
@@ -111,4 +111,4 @@ def format_literal(translator, op):
                 bq_type = "NUMERIC"
             return f"{bq_type} '{val_str}'"
 
-    return orig_bqr._literal(translator, op)
+    return base_literal(translator, op)

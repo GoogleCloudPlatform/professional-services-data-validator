@@ -244,6 +244,24 @@ def test_bigquery_decimal_literal_compiles_without_scientific_notation():
     assert "BIGNUMERIC" not in sql_small
 
 
+def _compile_alchemy_where(compiler, table, expr, dialect=None) -> str:
+    """Compile the WHERE clause of a SQLAlchemy based Ibis expression with literals inlined.
+
+    table is the unbound ibis.table() used in expr, all of its columns must be decimals.
+    Bind parameters are rendered inline so the tests can see how literals are formatted.
+    """
+    query = compiler.to_ast(expr.op()).queries[0]
+    columns = []
+    for name, dtype in table.schema().items():
+        assert dtype.is_decimal(), f"Unsupported column type in helper: {dtype}"
+        columns.append(sa.Column(name, sa.DECIMAL(dtype.precision, dtype.scale)))
+    query.context.set_ref(
+        table.op(), sa.Table(table.get_name(), sa.MetaData(), *columns)
+    )
+    where = query._translate(query.where[0])
+    return str(where.compile(dialect=dialect, compile_kwargs={"literal_binds": True}))
+
+
 @pytest.mark.skipif(Db2Compiler is None, reason=DB2_SKIP_REASON)
 def test_db2_decimal_literal_compiles_without_scientific_notation():
     schema = ibis.schema({"id": dt.Decimal(31, 0)})
@@ -251,14 +269,7 @@ def test_db2_decimal_literal_compiles_without_scientific_notation():
     vals = [decimal.Decimal("223456789012345678901234567890")]
     expr = t.filter(t.id.isin(vals))
 
-    ast = Db2Compiler.to_ast(expr.op())
-    query = ast.queries[0]
-    metadata = sa.MetaData()
-    sa_t = sa.Table("dvt_large_decimals", metadata, sa.Column("id", sa.DECIMAL(31, 0)))
-    query.context.set_ref(t.op(), sa_t)
-
-    w = query._translate(query.where[0])
-    compiled = str(w.compile(compile_kwargs={"literal_binds": True}))
+    compiled = _compile_alchemy_where(Db2Compiler, t, expr)
     assert "223456789012345678901234567890" in compiled
     assert "E+" not in compiled
 
@@ -269,17 +280,8 @@ def test_mssql_decimal_literal_compiles_without_scientific_notation():
     vals = [decimal.Decimal("223456789012345678901234567890")]
     expr = t.filter(t.id.isin(vals))
 
-    ast = MsSqlCompiler.to_ast(expr.op())
-    query = ast.queries[0]
-    metadata = sa.MetaData()
-    sa_t = sa.Table("dvt_large_decimals", metadata, sa.Column("id", sa.DECIMAL(38, 0)))
-    query.context.set_ref(t.op(), sa_t)
-
-    w = query._translate(query.where[0])
-    compiled = str(
-        w.compile(
-            dialect=sa.dialects.mssql.dialect(), compile_kwargs={"literal_binds": True}
-        )
+    compiled = _compile_alchemy_where(
+        MsSqlCompiler, t, expr, dialect=sa.dialects.mssql.dialect()
     )
     assert "223456789012345678901234567890" in compiled
     assert "E+" not in compiled
@@ -292,14 +294,7 @@ def test_sybase_decimal_literal_compiles_without_scientific_notation():
     vals = [decimal.Decimal("223456789012345678901234567890")]
     expr = t.filter(t.id.isin(vals))
 
-    ast = SybaseCompiler.to_ast(expr.op())
-    query = ast.queries[0]
-    metadata = sa.MetaData()
-    sa_t = sa.Table("dvt_large_decimals", metadata, sa.Column("id", sa.DECIMAL(38, 0)))
-    query.context.set_ref(t.op(), sa_t)
-
-    w = query._translate(query.where[0])
-    compiled = str(w.compile(compile_kwargs={"literal_binds": True}))
+    compiled = _compile_alchemy_where(SybaseCompiler, t, expr)
     assert "223456789012345678901234567890" in compiled
     assert "E+" not in compiled
 
@@ -368,17 +363,8 @@ def test_mssql_decimal_literal_trims_trailing_zeros():
     assert small.op().value.as_tuple().exponent == -9
     expr = t.filter(t.id.isin([big, small]))
 
-    ast = MsSqlCompiler.to_ast(expr.op())
-    query = ast.queries[0]
-    metadata = sa.MetaData()
-    sa_t = sa.Table("dvt_large_decimals", metadata, sa.Column("id", sa.DECIMAL(38, 0)))
-    query.context.set_ref(t.op(), sa_t)
-
-    w = query._translate(query.where[0])
-    compiled = str(
-        w.compile(
-            dialect=sa.dialects.mssql.dialect(), compile_kwargs={"literal_binds": True}
-        )
+    compiled = _compile_alchemy_where(
+        MsSqlCompiler, t, expr, dialect=sa.dialects.mssql.dialect()
     )
     assert "IN (223456789012345678901234567890, 12.34)" in compiled
     assert "E+" not in compiled
