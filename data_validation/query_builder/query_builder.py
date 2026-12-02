@@ -20,8 +20,10 @@ from data_validation import clients, consts
 from data_validation.util import list_to_sublists
 from ibis.expr.types import StringScalar
 from third_party.ibis.ibis_addon import api, operations
-from third_party.ibis.ibis_addon.literals import format_decimal_literal
-from third_party.ibis.ibis_bigquery import registry as bigquery_registry
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    format_googlesql_numeric_literal,
+)
 
 
 class AggregateField(object):
@@ -273,9 +275,9 @@ class FilterField(object):
         and rejects unquoted integers beyond INT64, so those engines need typed literals.
         """
         if backend_name == "bigquery":
-            return bigquery_registry.format_numeric_literal(v)
+            return format_googlesql_numeric_literal(v)
         elif backend_name == "spanner":
-            return bigquery_registry.format_numeric_literal(v, allow_bignumeric=False)
+            return format_googlesql_numeric_literal(v, allow_bignumeric=False)
         return format_decimal_literal(v)
 
     def _compile_tuple_in(self, ibis_table):

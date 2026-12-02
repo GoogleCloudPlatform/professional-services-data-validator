@@ -39,6 +39,7 @@ def sa_format_literal(t, op):
         return sa.literal_column(format_decimal_literal(op.value))
     return base_literal(t, op)
 
+
 _INLINE_STRING_LITERAL_RE = re.compile(r"[A-Za-z0-9_.#-]*")
 
 

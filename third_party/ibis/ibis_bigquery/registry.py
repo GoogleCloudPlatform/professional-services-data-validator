@@ -14,7 +14,7 @@
 
 from ibis.backends.bigquery.registry import _literal as base_literal
 
-from third_party.ibis.ibis_addon.literals import format_decimal_literal
+from third_party.ibis.ibis_addon.literals import format_googlesql_numeric_literal
 
 
 def format_hashbytes(translator, op):
@@ -76,32 +76,6 @@ def extract_epoch_seconds(translator, op):
     return f"UNIX_SECONDS({arg_formatted})"
 
 
-def format_numeric_literal(value, dtype=None, allow_bignumeric: bool = True) -> str:
-    """Return a typed GoogleSQL literal for a finite decimal, e.g. NUMERIC '12.34'.
-
-    GoogleSQL parses an unquoted decimal-point literal as FLOAT64 and rejects unquoted
-    integers beyond INT64, so exact decimals must be written as typed literals.
-
-    BIGNUMERIC is chosen when the value has more than 29 integer digits or more than 9
-    fractional digits, or when dtype has precision > 38 or scale > 9, which exceed
-    NUMERIC bounds. Spanner has no BIGNUMERIC so callers pass allow_bignumeric=False.
-    """
-    val_str = format_decimal_literal(value)
-    if not allow_bignumeric:
-        return f"NUMERIC '{val_str}'"
-    parts = val_str.lstrip("-").split(".")
-    int_len = len(parts[0])
-    frac_len = len(parts[1]) if len(parts) > 1 else 0
-    if (
-        int_len > 29
-        or frac_len > 9
-        or (getattr(dtype, "precision", None) and dtype.precision > 38)
-        or (getattr(dtype, "scale", None) and dtype.scale > 9)
-    ):
-        return f"BIGNUMERIC '{val_str}'"
-    return f"NUMERIC '{val_str}'"
-
-
 def format_literal(translator, op):
     """Format literals for BigQuery SQL.
 
@@ -121,6 +95,6 @@ def format_literal(translator, op):
             prefix = "-" * value.is_signed()
             return f"CAST('{prefix}inf' AS FLOAT64)"
         else:
-            return format_numeric_literal(value, dtype)
+            return format_googlesql_numeric_literal(value, dtype)
 
     return base_literal(translator, op)

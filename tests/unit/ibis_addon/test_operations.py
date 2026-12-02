@@ -490,6 +490,42 @@ def test_bigquery_format_literal_branches(value, dtype, expected):
     assert f"SELECT {expected} AS `x`" in sql
 
 
+@pytest.mark.parametrize(
+    "value,dtype,expected",
+    [
+        # Normalized untyped literals can carry an exponent, e.g. 2.234...78E+28.
+        (
+            decimal.Decimal("22345678901234567890123456780"),
+            None,
+            "NUMERIC '22345678901234567890123456780'",
+        ),
+        (decimal.Decimal("5.2E+3"), None, "NUMERIC '5200'"),
+        # Typed literals carry trailing zeros to the formatter.
+        (decimal.Decimal("12.34"), dt.Decimal(38, 9), "NUMERIC '12.34'"),
+        # Spanner has no BIGNUMERIC, and upstream raises for non (38, 9)/(76, 38) types.
+        (decimal.Decimal("1.5"), dt.Decimal(76, 38), "NUMERIC '1.5'"),
+        (decimal.Decimal("1"), dt.Decimal(10, 2), "NUMERIC '1'"),
+        (
+            decimal.Decimal("323456789012345678901234567891"),
+            None,
+            "NUMERIC '323456789012345678901234567891'",
+        ),
+        # Non-decimal, NULL and non-finite literals use the upstream formatter.
+        (None, dt.Decimal(38, 9), "CAST(NULL AS NUMERIC)"),
+        (decimal.Decimal("NaN"), None, "CAST('NaN' AS FLOAT64)"),
+        (1, dt.int64, "1"),
+        ("a'b", dt.string, "'a\\'b'"),
+    ],
+)
+def test_spanner_literal(value, dtype, expected):
+    from third_party.ibis.ibis_cloud_spanner.compiler import SpannerCompiler
+
+    lit = ibis.literal(value) if dtype is None else ibis.literal(value, type=dtype)
+    sql = SpannerCompiler.to_sql(lit.name("x"))
+    assert f"SELECT {expected} AS `x`" in sql
+    assert "BIGNUMERIC" not in sql
+
+
 def test_null_decimal_literal():
     expr = ibis.literal(None, type=dt.Decimal(10, 2))
     # Test that compiling NULL decimal literal does not raise TypeError
