@@ -369,6 +369,7 @@ def test_spanner_cast_non_utc_timestamp_raises():
 
 
 def test_postgres_decimal_string_cast_compiles_to_char():
+    """Bound parameters are expected here, inlining literals is SQL Server specific."""
     sql = _compile(PostgreSQLCompiler, TABLE.d.cast("string").name("dstr"))
 
     assert "rtrim(to_char(t0.d, :to_char_1), :rtrim_1)" in sql
@@ -385,13 +386,6 @@ def test_postgres_fillna_uses_bound_parameter():
         ["coalesce(t0.s, :param_1)"],
         ["'DEFAULT_REPLACEMENT_STRING'"],
     )
-
-
-def test_postgres_decimal_cast_still_uses_bound_parameters():
-    """Inlining literals is SQL Server specific, other engines are unchanged."""
-    compiled = PostgreSQLCompiler().to_sql(TABLE.d.cast("string").name("dstr"))
-
-    assert compiled.compile().params != {}
 
 
 @pytest.mark.skipif(OracleCompiler is None, reason=ORACLE_SKIP_REASON)

@@ -179,8 +179,8 @@ def sa_cast_mssql(t, op):
         return formatted_value
     elif arg_dtype.is_boolean() and typ.is_string():
         return sa.case(
-            (sa_arg == _inline_int(0), sa.literal_column("'false'")),
-            (sa_arg == _inline_int(1), sa.literal_column("'true'")),
+            (sa_arg == _inline_int(0), _inline_str("false")),
+            (sa_arg == _inline_int(1), _inline_str("true")),
             else_=sa.null(),
         )
 
