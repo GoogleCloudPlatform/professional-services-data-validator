@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import ibis.expr.datatypes as dt
 import sqlalchemy as sa
 
 from ibis.backends.base.sql.alchemy import (
@@ -20,6 +19,7 @@ from ibis.backends.base.sql.alchemy import (
 )
 from ibis.backends.base.sql.alchemy.registry import get_col
 from ibis.backends.base.sql.alchemy.registry import _cast as sa_fixed_cast
+from ibis.backends.base.sql.alchemy.registry import _literal as base_literal
 
 from third_party.ibis.ibis_addon.literals import (
     format_decimal_literal,
@@ -28,20 +28,14 @@ from third_party.ibis.ibis_addon.literals import (
 
 
 def sa_format_literal(t, op):
-    dtype = op.dtype
-    value = op.value
+    """Format SQL Server literals, rendering finite decimals as fixed-point SQL literals.
 
-    if value is None:
-        return sa.null()
-
-    if dtype.is_interval():
-        return sa.literal_column(f"INTERVAL '{value} {dtype.resolution}'")
-    elif isinstance(dtype, dt.Set):
-        return list(map(sa.literal, value))
-    elif is_finite_decimal_literal(op):
-        return sa.literal_column(format_decimal_literal(value))
-    else:
-        return sa.literal(value)
+    All other literals, including NULL and non-finite decimals, use the standard Ibis
+    SQLAlchemy literal handling.
+    """
+    if is_finite_decimal_literal(op):
+        return sa.literal_column(format_decimal_literal(op.value))
+    return base_literal(t, op)
 
 
 def sa_table_column(t, op):

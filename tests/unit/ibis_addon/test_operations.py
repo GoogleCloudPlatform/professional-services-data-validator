@@ -413,6 +413,35 @@ def test_impala_non_finite_decimal_literal():
     assert impala_registry.sa_literal(None, op) == "CAST('NaN' AS DOUBLE)"
 
 
+@pytest.mark.parametrize(
+    "value,dtype",
+    [
+        (1, dt.int64),
+        (1.5, dt.float64),
+        ("a'b", dt.string),
+        (True, dt.boolean),
+        (datetime.date(2026, 12, 2), dt.date),
+        (datetime.datetime(2026, 12, 2, 11, 9, 0), dt.timestamp),
+        (None, dt.Decimal(38, 2)),
+        (decimal.Decimal("NaN"), dt.Decimal(38, 2)),
+    ],
+)
+def test_mssql_literal_delegates_to_base_literal(value, dtype):
+    """Only finite decimals get DVT formatting, everything else matches upstream Ibis."""
+    from ibis.backends.base.sql.alchemy.registry import _literal as base_literal
+    from third_party.ibis.ibis_mssql import registry as mssql_registry
+
+    op = mock.Mock(dtype=dtype, value=value)
+    dialect = sa.dialects.mssql.dialect()
+    expected = base_literal(None, op).compile(dialect=dialect)
+    actual = mssql_registry.sa_format_literal(None, op).compile(dialect=dialect)
+    assert str(actual) == str(expected)
+    # Compare as strings because Decimal("NaN") != Decimal("NaN").
+    assert {k: str(v) for k, v in actual.params.items()} == {
+        k: str(v) for k, v in expected.params.items()
+    }
+
+
 def test_mssql_non_finite_decimal_literal_not_bare_identifier():
     """NaN/Infinity must not be rendered as bare words, which SQL Server parses as identifiers.
 
