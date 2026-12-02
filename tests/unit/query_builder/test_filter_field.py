@@ -273,3 +273,22 @@ def test_compile_tuple_in_decimals():
     assert "(5200, 'c')" in sql_str
     assert "(-12.34, 'd')" in sql_str
     assert "E+" not in sql_str
+
+
+def test_compile_tuple_in_non_finite_decimal_raises():
+    """There is no portable unquoted SQL literal for NaN, so fail clearly rather than
+    emitting a bare NaN identifier. PyArrow cannot hold non-finite decimals so random row
+    sampling cannot produce these values in practice.
+    """
+    import pytest
+
+    mock_client = mock.MagicMock()
+    mock_client.name = "postgres"
+    mock_client.dvt_tuple_in_supported.return_value = True
+
+    ff = FilterField.composite_isin(
+        mock_client, ["id", "col2"], [(decimal.Decimal("NaN"), "a")]
+    )
+    table = ibis.table([("id", "decimal(38, 0)"), ("col2", "string")], name="t")
+    with pytest.raises(ValueError, match="non-finite"):
+        ff.compile(table)

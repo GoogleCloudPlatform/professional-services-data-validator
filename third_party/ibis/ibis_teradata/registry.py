@@ -11,7 +11,6 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-import decimal
 import itertools
 import locale
 import platform
@@ -28,7 +27,10 @@ from ibis.backends.base.sql.registry import (
     literal as ibis_literal,
     operation_registry,
 )
-from third_party.ibis.ibis_addon.literals import format_decimal_literal
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    is_finite_decimal_literal,
+)
 from third_party.ibis.ibis_teradata.datatypes import ibis_type_to_teradata_type
 
 _operation_registry = operation_registry.copy()
@@ -358,7 +360,7 @@ def _literal(t, op):
         return _string_literal_format(t, op)
     elif dtype.is_time():  # The base backend does not have a renderer for TIME Literals
         return f"TIME '{op.value.isoformat()}'"
-    elif dtype.is_decimal() or isinstance(op.value, decimal.Decimal):
+    elif is_finite_decimal_literal(op):
         return format_decimal_literal(op.value)
     else:
         return ibis_literal(t, op)

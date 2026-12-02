@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import decimal
 import sqlalchemy as sa
 import ibis.expr.operations as ops
 
@@ -26,7 +25,10 @@ from ibis.backends.base.sql.alchemy.registry import _literal as base_literal
 
 from ibis.backends.base.sql.alchemy import get_sqla_table
 from ibis.backends.base.sql.alchemy.registry import get_col
-from third_party.ibis.ibis_addon.literals import format_decimal_literal
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    is_finite_decimal_literal,
+)
 from third_party.ibis.ibis_mssql import registry as mssql_registry
 
 
@@ -219,7 +221,7 @@ def sa_literal(t, op):
         # Sybase ASE does not have a time zoned data type.
         value = value.replace(tzinfo=None)
         return sa.literal(value)
-    elif dtype.is_decimal() or isinstance(value, decimal.Decimal):
+    elif is_finite_decimal_literal(op):
         return sa.literal_column(format_decimal_literal(value))
     else:
         return base_literal(t, op)

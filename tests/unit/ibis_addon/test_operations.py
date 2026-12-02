@@ -413,6 +413,18 @@ def test_impala_non_finite_decimal_literal():
     assert impala_registry.sa_literal(None, op) == "CAST('NaN' AS DOUBLE)"
 
 
+def test_mssql_non_finite_decimal_literal_not_bare_identifier():
+    """NaN/Infinity must not be rendered as bare words, which SQL Server parses as identifiers.
+
+    They fall back to the standard SQLAlchemy literal, i.e. a bind parameter.
+    """
+    for v in ("NaN", "Infinity", "-Infinity"):
+        sel = MsSqlCompiler.to_sql(ibis.literal(decimal.Decimal(v)))
+        compiled = sel.compile(dialect=sa.dialects.mssql.dialect())
+        assert str(compiled).startswith("SELECT :param_1 AS")
+        assert str(compiled.params["param_1"]) == v
+
+
 def test_null_decimal_literal():
     expr = ibis.literal(None, type=dt.Decimal(10, 2))
     # Test that compiling NULL decimal literal does not raise TypeError

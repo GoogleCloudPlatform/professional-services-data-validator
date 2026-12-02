@@ -13,10 +13,15 @@
 # limitations under the License.
 
 import decimal
+from unittest import mock
 
+import ibis.expr.datatypes as dt
 import pytest
 
-from third_party.ibis.ibis_addon.literals import format_decimal_literal
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    is_finite_decimal_literal,
+)
 
 
 @pytest.mark.parametrize(
@@ -58,12 +63,36 @@ def test_format_decimal_literal(value, expected):
 
 
 @pytest.mark.parametrize(
-    "value,expected",
+    "value",
     [
-        (decimal.Decimal("NaN"), "NaN"),
-        (decimal.Decimal("Infinity"), "Infinity"),
-        (decimal.Decimal("-Infinity"), "-Infinity"),
+        decimal.Decimal("NaN"),
+        decimal.Decimal("Infinity"),
+        decimal.Decimal("-Infinity"),
+        float("nan"),
     ],
 )
-def test_format_decimal_literal_non_finite(value, expected):
-    assert format_decimal_literal(value) == expected
+def test_format_decimal_literal_non_finite(value):
+    """Bare NaN/Infinity would be parsed as SQL identifiers so we refuse to format them."""
+    with pytest.raises(ValueError, match="non-finite"):
+        format_decimal_literal(value)
+
+
+@pytest.mark.parametrize(
+    "dtype,value,expected",
+    [
+        (dt.Decimal(38, 0), decimal.Decimal("123"), True),
+        (dt.Decimal(38, 2), 123, True),
+        (dt.Decimal(38, 0), decimal.Decimal("NaN"), False),
+        (dt.Decimal(38, 0), decimal.Decimal("Infinity"), False),
+        (dt.Decimal(38, 0), decimal.Decimal("-Infinity"), False),
+        (dt.Decimal(38, 0), None, False),
+        # A Decimal value is formatted even if the literal is not typed as decimal.
+        (dt.float64, decimal.Decimal("1.5"), True),
+        (dt.float64, 1.5, False),
+        (dt.int64, 1, False),
+        (dt.string, "1", False),
+    ],
+)
+def test_is_finite_decimal_literal(dtype, value, expected):
+    op = mock.Mock(dtype=dtype, value=value)
+    assert is_finite_decimal_literal(op) is expected

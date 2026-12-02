@@ -12,8 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import decimal
-
 import ibis.expr.datatypes as dt
 import ibis.expr.operations as ops
 from ibis.backends.base.sql.registry import (
@@ -21,7 +19,10 @@ from ibis.backends.base.sql.registry import (
     type_to_sql_string as base_type_to_sql_string,
 )
 
-from third_party.ibis.ibis_addon.literals import format_decimal_literal
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    is_finite_decimal_literal,
+)
 
 
 def sa_literal(t, op):
@@ -31,13 +32,8 @@ def sa_literal(t, op):
     values as Decimal('...'). Render finite decimals as fixed-point numbers instead.
     Non-finite decimals fall through to the base formatter, i.e. CAST('NaN' AS DOUBLE).
     """
-    value = op.value
-    if (
-        value is not None
-        and (op.dtype.is_decimal() or isinstance(value, decimal.Decimal))
-        and decimal.Decimal(value).is_finite()
-    ):
-        return format_decimal_literal(value)
+    if is_finite_decimal_literal(op):
+        return format_decimal_literal(op.value)
     return base_literal(t, op)
 
 

@@ -17,8 +17,26 @@
 import decimal
 
 
+def is_finite_decimal_literal(op) -> bool:
+    """Return True if an ops.Literal should be rendered with format_decimal_literal().
+
+    That is a non-null, finite value that is either typed as a decimal or is a decimal.Decimal.
+    Non-finite decimals (NaN, Infinity) return False so callers fall back to the dialect's
+    standard literal handling.
+    """
+    value = op.value
+    if value is None:
+        return False
+    if not (op.dtype.is_decimal() or isinstance(value, decimal.Decimal)):
+        return False
+    try:
+        return decimal.Decimal(value).is_finite()
+    except (TypeError, ValueError, decimal.InvalidOperation):
+        return False
+
+
 def format_decimal_literal(value) -> str:
-    """Return a fixed-point SQL literal string for a decimal value.
+    """Return a fixed-point SQL literal string for a finite decimal value.
 
     The output has no scientific notation and no trailing fractional zeros, for example
     Decimal("5.2E+3") -> "5200" and Decimal("12.3400") -> "12.34".
@@ -29,11 +47,16 @@ def format_decimal_literal(value) -> str:
 
     We deliberately do not use Decimal.normalize() because it rounds to the current
     decimal context precision (28 digits by default).
+
+    Raises:
+        ValueError: For NaN and Infinity. There is no portable unquoted SQL literal for these,
+            the bare words would be parsed as identifiers. Callers should check
+            is_finite_decimal_literal() and use the dialect's own handling instead.
     """
     if not isinstance(value, decimal.Decimal):
         value = decimal.Decimal(str(value))
     if not value.is_finite():
-        return str(value)
+        raise ValueError(f"Cannot format non-finite decimal as a SQL literal: {value}")
     text = format(value, "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
