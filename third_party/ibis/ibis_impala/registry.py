@@ -12,11 +12,33 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import decimal
+
 import ibis.expr.datatypes as dt
 import ibis.expr.operations as ops
 from ibis.backends.base.sql.registry import (
+    literal as base_literal,
     type_to_sql_string as base_type_to_sql_string,
 )
+
+from third_party.ibis.ibis_addon.literals import format_decimal_literal
+
+
+def sa_literal(t, op):
+    """Format literals for Impala SQL.
+
+    The base string literal formatter uses repr() for numbers, which renders decimal.Decimal
+    values as Decimal('...'). Render finite decimals as fixed-point numbers instead.
+    Non-finite decimals fall through to the base formatter, i.e. CAST('NaN' AS DOUBLE).
+    """
+    value = op.value
+    if (
+        value is not None
+        and (op.dtype.is_decimal() or isinstance(value, decimal.Decimal))
+        and decimal.Decimal(value).is_finite()
+    ):
+        return format_decimal_literal(value)
+    return base_literal(t, op)
 
 
 def sa_cast(t, op):

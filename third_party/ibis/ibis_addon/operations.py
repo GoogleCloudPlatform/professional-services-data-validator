@@ -388,6 +388,7 @@ ImpalaExprTranslator._registry[ops.HashBytes] = impala_registry.sa_format_hashby
 ImpalaExprTranslator._registry[ops.RandomScalar] = fixed_arity("RAND", 0)
 ImpalaExprTranslator._registry[ops.Strftime] = impala_registry.sa_strftime
 ImpalaExprTranslator._registry[BinaryLength] = fixed_arity("length", 1)
+ImpalaExprTranslator._registry[ops.Literal] = impala_registry.sa_literal
 
 if OracleExprTranslator:
     OracleExprTranslator._registry[RawSQL] = sa_format_raw_sql

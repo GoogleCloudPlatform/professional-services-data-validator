@@ -14,12 +14,15 @@
 
 import datetime
 import decimal
+from unittest import mock
+
 import ibis
 import ibis.expr.datatypes as dt
 import pandas
 import pytest
 import sqlalchemy as sa
 from ibis.backends.bigquery.compiler import BigQueryCompiler
+from ibis.backends.impala.compiler import ImpalaCompiler
 from ibis.backends.mssql.compiler import MsSqlCompiler
 
 from third_party.ibis.ibis_addon import operations
@@ -362,6 +365,52 @@ def test_mssql_decimal_literal_trims_trailing_zeros():
     assert "223456789012345678901234567890.0" not in compiled
     assert "5200" in compiled
     assert "E+" not in compiled
+
+
+def test_impala_decimal_literal_compiles():
+    """Impala's base literal formatter used repr(), rendering Decimal('...') in SQL."""
+    t = ibis.table(ibis.schema({"id": dt.Decimal(38, 0)}), name="dvt_large_decimals")
+    sql = ImpalaCompiler.to_sql(
+        t.filter(
+            t.id.isin(
+                [
+                    decimal.Decimal("523456789012345678901234567891"),
+                    decimal.Decimal("5.2E+3"),
+                    decimal.Decimal("12.3400"),
+                ]
+            )
+        )
+    )
+    assert "Decimal(" not in sql
+    assert "E+" not in sql
+    assert "IN (523456789012345678901234567891, 5200, 12.34)" in sql
+
+
+def test_impala_non_decimal_literals_unchanged():
+    """Only decimals use the DVT formatter, other literals use the base Impala formatter."""
+    t = ibis.table(
+        ibis.schema(
+            {"i": "int64", "f": "float64", "s": "string", "d": dt.Decimal(38, 2)}
+        ),
+        name="t",
+    )
+    sql = ImpalaCompiler.to_sql(
+        t.filter((t.i == 1) & (t.f == 1.5) & (t.s == "a'b") & t.d.notnull())
+    )
+    assert "t0.`i` = 1" in sql
+    assert "t0.`f` = 1.5" in sql
+    assert "t0.`s` = 'a\\'b'" in sql
+
+
+def test_impala_non_finite_decimal_literal():
+    """Non-finite decimals fall through to the base Impala formatter.
+
+    Ibis will not build a NaN decimal literal expression so we call the formatter directly.
+    """
+    from third_party.ibis.ibis_impala import registry as impala_registry
+
+    op = mock.Mock(dtype=dt.Decimal(38, 2), value=decimal.Decimal("NaN"))
+    assert impala_registry.sa_literal(None, op) == "CAST('NaN' AS DOUBLE)"
 
 
 def test_null_decimal_literal():
