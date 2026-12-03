@@ -2,6 +2,20 @@
 
 ## Untagged
 
+## [8.12.0](https://github.com/GoogleCloudPlatform/professional-services-data-validator/compare/v8.11.0...v8.12.0) (2026-12-03)
+
+
+### Features
+
+* Update Combiner in DVT to use Pyarrow ([#1823](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1823)) ([ad2a352](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/ad2a3522846dbe47dc552259b2e909b5da42a5f6))
+
+
+### Bug Fixes
+
+* Inline SQL Server cast format and style literals to reduce query parameters ([#1928](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1928)) ([cef5fc7](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/cef5fc71d761762a9234f37d480a36978abaac12))
+* Random row fails for large decimal primary keys ([#1927](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1927)) ([4476be3](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/4476be357778c0338212017b178cc74962e65448))
+* Spanner find tables fix for views ([#1919](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1919)) ([f66e6a4](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/f66e6a4a6971e637896503a1b1313fbcf5adf1f2))
+
 ## [8.11.0](https://github.com/GoogleCloudPlatform/professional-services-data-validator/compare/v8.10.2...v8.11.0) (2026-12-01)
 
 
