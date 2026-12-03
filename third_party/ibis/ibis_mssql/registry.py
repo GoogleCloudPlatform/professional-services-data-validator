@@ -21,6 +21,24 @@ from ibis.backends.base.sql.alchemy import (
 )
 from ibis.backends.base.sql.alchemy.registry import get_col
 from ibis.backends.base.sql.alchemy.registry import _cast as sa_fixed_cast
+from ibis.backends.base.sql.alchemy.registry import _literal as base_literal
+
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    is_finite_decimal_literal,
+)
+
+
+def sa_format_literal(t, op):
+    """Format SQL Server literals, rendering finite decimals as fixed-point SQL literals.
+
+    All other literals, including NULL and non-finite decimals, use the standard Ibis
+    SQLAlchemy literal handling.
+    """
+    if is_finite_decimal_literal(op):
+        return sa.literal_column(format_decimal_literal(op.value))
+    return base_literal(t, op)
+
 
 _INLINE_STRING_LITERAL_RE = re.compile(r"[A-Za-z0-9_.#-]*")
 

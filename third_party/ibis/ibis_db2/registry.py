@@ -37,6 +37,10 @@ from ibis.backends.base.sql.alchemy.registry import variance_reduction
 from ibm_db_sa import DOUBLE
 
 from third_party.ibis.ibis_addon.api import ibis_integer_string_length
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    is_finite_decimal_literal,
+)
 
 operation_registry = sqlalchemy_operation_registry.copy()
 operation_registry.update(sqlalchemy_window_functions_registry)
@@ -484,10 +488,15 @@ def _literal(t, op):
     dtype = op.dtype
     value = op.value
 
+    if value is None:
+        return sa.null()
+
     if dtype.is_interval():
         return sa.literal_column(f"INTERVAL '{value} {dtype.resolution}'")
     elif isinstance(dtype, dt.Set):
         return list(map(sa.literal, value))
+    elif is_finite_decimal_literal(op):
+        return sa.literal_column(format_decimal_literal(value))
     else:
         return sa.literal(value)
 

@@ -13,13 +13,17 @@
 # limitations under the License.
 
 import datetime
+import decimal
 import logging
 import ibis
-import pandas
 from data_validation import clients, consts
 from data_validation.util import list_to_sublists
 from ibis.expr.types import StringScalar
 from third_party.ibis.ibis_addon import api, operations
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    format_googlesql_numeric_literal,
+)
 
 
 class AggregateField(object):
@@ -205,15 +209,21 @@ class FilterField(object):
     def composite_isin(
         client,
         columns: list,
-        values_df: pandas.DataFrame,
+        rows: list,
     ) -> "FilterField":
         """Build a hybrid composite key filter: native Tuple/Struct IN for supported engines,
         falling back to OR-of-ANDs for SQL Server, Spanner, Teradata, BigQuery, etc.
+
+        Args:
+            client: The Ibis backend client the filter will run against.
+            columns: Composite key column names.
+            rows: A list of tuples of key values, one tuple per row in columns order.
+                  Nulls are None.
         """
         max_batch_size = clients.get_max_in_list_size(client) or 1000
 
         if clients.dvt_tuple_in_supported(client):
-            tuples_list = [tuple(x) for x in values_df[columns].to_numpy()]
+            tuples_list = [tuple(_) for _ in rows]
             if len(tuples_list) > max_batch_size:
                 sub_batches = [
                     FilterField.tuple_in(columns, sublist, client.name)
@@ -224,10 +234,10 @@ class FilterField(object):
                 return FilterField.tuple_in(columns, tuples_list, client.name)
 
         row_filters = []
-        for row in values_df[columns].itertuples(index=False):
+        for row in rows:
             eq_filters = []
             for col_name, val in zip(columns, row):
-                if pandas.isna(val):
+                if val is None:
                     eq_filters.append(FilterField.is_null(col_name))
                 else:
                     eq_filters.append(FilterField.equal_to(col_name, val))
@@ -248,7 +258,7 @@ class FilterField(object):
     @staticmethod
     def _format_date_literal(v, backend_name: str) -> str:
         if backend_name == "oracle":
-            if isinstance(v, (datetime.datetime, pandas.Timestamp)):
+            if isinstance(v, datetime.datetime):
                 dt_str = v.strftime("%Y-%m-%d %H:%M:%S.%f")
                 return f"TO_TIMESTAMP('{dt_str}', 'YYYY-MM-DD HH24:MI:SS.FF6')"
             else:
@@ -256,6 +266,19 @@ class FilterField(object):
                 return f"TO_DATE('{dt_str}', 'YYYY-MM-DD')"
         else:
             return f"'{str(v)}'"
+
+    @staticmethod
+    def _format_decimal_literal(v: decimal.Decimal, backend_name: str) -> str:
+        """Format a Decimal for raw tuple IN SQL without losing precision.
+
+        GoogleSQL (BigQuery, Spanner) parses unquoted decimal-point literals as FLOAT64
+        and rejects unquoted integers beyond INT64, so those engines need typed literals.
+        """
+        if backend_name == "bigquery":
+            return format_googlesql_numeric_literal(v)
+        elif backend_name == "spanner":
+            return format_googlesql_numeric_literal(v, allow_bignumeric=False)
+        return format_decimal_literal(v)
 
     def _compile_tuple_in(self, ibis_table):
         cols_str = f"({', '.join(self.left)})"
@@ -266,13 +289,14 @@ class FilterField(object):
                 if isinstance(v, str):
                     escaped = v.replace("'", "''")
                     vals.append(f"'{escaped}'")
-                elif pandas.isna(v):
+                elif v is None:
                     vals.append("NULL")
-                elif isinstance(
-                    v, (datetime.date, datetime.datetime, pandas.Timestamp)
-                ):
+                elif isinstance(v, datetime.date):
                     backend_name = getattr(self, "left_field", "")
                     vals.append(FilterField._format_date_literal(v, backend_name))
+                elif isinstance(v, decimal.Decimal):
+                    backend_name = getattr(self, "left_field", "")
+                    vals.append(FilterField._format_decimal_literal(v, backend_name))
                 else:
                     vals.append(str(v))
             formatted_tuples.append(f"({', '.join(vals)})")

@@ -536,17 +536,22 @@ def test_row_validation_decimals_to_bigquery():
 def test_row_validation_large_decimals_to_bigquery():
     """Db2 to BigQuery dvt_large_decimals row validation.
     See https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/956
-    Using Decimals as primary keys with random rows does not work as outlined in
-    https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1822.
     This is testing large decimals for the primary key join column plus the hash columns.
+    Random row sampling on the large decimal primary key is included, see
+    https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1822.
     Only includes decimal(18) columns due to Db2 maximum precision for DECIMAL of 31 digits.
     """
     # Add col_data into hash value below once issue-1634 has been fixed.
-    row_validation_test(
+    df = row_validation_test(
         tables="pso_data_validator.dvt_large_decimals",
         tc="bq-conn",
         hash="id,col_dec_18",
+        filter_status=None,
+        use_random_row=True,
+        random_row_batch_size=3,
     )
+    assert len(df) == 3
+    assert (df["validation_status"] == consts.VALIDATION_STATUS_SUCCESS).all()
 
 
 @mock.patch(

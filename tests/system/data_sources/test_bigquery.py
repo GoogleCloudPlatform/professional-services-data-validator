@@ -751,11 +751,11 @@ def test_random_row_query_builder():
         QueryBuilder([], [], [], [], [], None),
     )
 
-    random_rows = bq_client.execute(query)
+    random_rows = bq_client.to_pyarrow(query)
 
     assert query.compile() == EXPECTED_RANDOM_ROW_QUERY
-    assert len(random_rows["station_id"]) == 10
-    assert list(random_rows["station_id"]) != [
+    assert random_rows.num_rows == 10
+    assert random_rows["station_id"].to_pylist() != [
         4683,
         4676,
         4675,
