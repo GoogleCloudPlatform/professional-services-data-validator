@@ -29,6 +29,10 @@ from third_party.ibis.ibis_cloud_spanner.datatypes import (
 from third_party.ibis.ibis_cloud_spanner.compiler import SpannerCompiler
 from third_party.ibis.ibis_cloud_spanner.client import SpannerCursor
 from third_party.ibis.ibis_cloud_spanner.to_pandas import pandas_df
+from third_party.ibis.ibis_cloud_spanner.to_pyarrow import (
+    DEFAULT_CHUNK_SIZE,
+    record_batches_from_result,
+)
 
 SPANNER_DIALECT_QUERY = (
     "SELECT option_value FROM information_schema.database_options"
@@ -51,6 +55,23 @@ SPANNER_PRIMARY_KEY_COLUMNS_QUERY = (
     " WHERE table_schema = '' AND LOWER(table_name) = LOWER(@table_name)"
     " AND index_type = 'PRIMARY_KEY'"
     " ORDER BY ordinal_position"
+)
+# Tables and views in the default schema. SPANNER_STATE is NULL for views so it is only
+# used to exclude base tables that are still being created. This query is used rather than
+# Database.list_tables() because that excludes views and calls the Admin API to get the
+# database dialect.
+SPANNER_LIST_TABLES_QUERY = (
+    "SELECT table_name FROM information_schema.tables"
+    " WHERE table_schema = ''"
+    " AND ((table_type = 'BASE TABLE' AND spanner_state = 'COMMITTED')"
+    " OR table_type = 'VIEW')"
+    " ORDER BY table_name"
+)
+SPANNER_LIST_BASE_TABLES_QUERY = (
+    "SELECT table_name FROM information_schema.tables"
+    " WHERE table_schema = ''"
+    " AND table_type = 'BASE TABLE' AND spanner_state = 'COMMITTED'"
+    " ORDER BY table_name"
 )
 
 
@@ -159,13 +180,27 @@ class Backend(BaseSQLBackend):
             list_db.append((row.name).rsplit("/", 1)[1])
         return list_db
 
-    def list_tables(self, like=None, database=None):
-        if database is None:
-            db_value = self.dataset_id
-        else:
-            db_value = database
-        db = self.instance.database(db_value)
-        tables = [tbl.table_id for tbl in db.list_tables()]
+    def _list_tables_using_query(
+        self, query: str, like: Optional[str] = None, database: Optional[str] = None
+    ) -> list:
+        """Return table names from an information_schema query, optionally filtered by like.
+
+        Args:
+            query: The query to run, it must return table names in the first column.
+            like: Optional regex, only names that match from the start are returned.
+            database: The Spanner database id to query, defaults to the connected database.
+                find-tables passes each name from list_databases() which are database ids.
+        """
+        # Reuse the Database created at connect time when possible. Database objects own a
+        # session pool and a multiplexed session (with a maintenance thread), creating one
+        # per call adds a CreateSession RPC and a lingering thread.
+        db = (
+            self.database_name
+            if not database or database == self.database_name.database_id
+            else self.instance.database(database)
+        )
+        with db.snapshot() as snapshot:
+            tables = [row[0] for row in snapshot.execute_sql(query)]
 
         if like:
             tables = [
@@ -175,8 +210,17 @@ class Backend(BaseSQLBackend):
             ]
         return tables
 
+    def list_tables(self, like=None, database=None):
+        """Return a list of tables and views in the default schema."""
+        return self._list_tables_using_query(
+            SPANNER_LIST_TABLES_QUERY, like=like, database=database
+        )
+
     def dvt_list_tables(self, like=None, database=None):
-        return self.list_tables(like=like, database=database)
+        """Return a list of tables in the default schema, views are not included."""
+        return self._list_tables_using_query(
+            SPANNER_LIST_BASE_TABLES_QUERY, like=like, database=database
+        )
 
     def exists_table(self, name, database=None):
 
@@ -229,6 +273,42 @@ class Backend(BaseSQLBackend):
             result = pandas_df.to_pandas(snapshot, sql, query_parameters=None)
 
         return result
+
+    def to_pyarrow_batches(
+        self,
+        expr: ir.Expr,
+        *,
+        params: Mapping[ir.Scalar, Any] = None,
+        limit: str = None,
+        chunk_size: int = DEFAULT_CHUNK_SIZE,
+        **kwargs: Any,
+    ):
+        """Execute expression and return a RecordBatchReader of the results.
+
+        Overrides the generic SQL backend version which needs a DB-API cursor with
+        fetchmany(). Column types come from the Spanner result's field types rather than
+        being inferred by PyArrow, see to_pyarrow.py. All batches are built inside the
+        snapshot because Spanner results are streamed lazily and must be read while the
+        snapshot is open. DVT's to_pyarrow() reads every batch anyway.
+        """
+        pa = self._import_pyarrow()
+        table_expr = expr.as_table()
+        query_ast = self.compiler.to_ast_ensure_limit(table_expr, limit, params=params)
+        sql = query_ast.compile()
+        self._log(sql)
+
+        self._register_in_memory_tables(expr)
+
+        # Reuse the Database created at connect time. Database objects own a session pool and
+        # a multiplexed session (with a maintenance thread), creating one per query leaks both.
+        with self.database_name.snapshot() as snapshot:
+            schema, batches = record_batches_from_result(
+                snapshot.execute_sql(sql), chunk_size=chunk_size
+            )
+
+        if schema is None:
+            schema = table_expr.schema().to_pyarrow()
+        return pa.ipc.RecordBatchReader.from_batches(schema, batches)
 
     def _execute(self, stmt, results=True, query_parameters=None):
         db = self.instance.database(self.dataset_id)
