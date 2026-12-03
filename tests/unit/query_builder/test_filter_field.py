@@ -13,10 +13,10 @@
 # limitations under the License.
 
 import datetime
+import decimal
 from unittest import mock
 
 import ibis
-import pandas
 
 from data_validation.query_builder.query_builder import FilterField
 
@@ -44,8 +44,8 @@ def test_composite_isin_tuple_in_path():
     mock_client.name = "postgres"
     mock_client.dvt_tuple_in_supported.return_value = True
 
-    df = pandas.DataFrame({"col1": ["a", "b"], "col2": [1, 2]})
-    ff = FilterField.composite_isin(mock_client, ["col1", "col2"], df)
+    rows = [("a", 1), ("b", 2)]
+    ff = FilterField.composite_isin(mock_client, ["col1", "col2"], rows)
 
     assert ff.expr == "tuple_in"
     assert ff.left == ["col1", "col2"]
@@ -57,8 +57,8 @@ def test_composite_isin_or_of_ands_fallback():
     mock_client.name = "mssql"
     mock_client.dvt_tuple_in_supported.return_value = False
 
-    df = pandas.DataFrame({"col1": ["a", "b"], "col2": [1, None]})
-    ff = FilterField.composite_isin(mock_client, ["col1", "col2"], df)
+    rows = [("a", 1), ("b", None)]
+    ff = FilterField.composite_isin(mock_client, ["col1", "col2"], rows)
 
     assert ff.expr == ibis.or_
     assert len(ff.left) == 2
@@ -86,8 +86,8 @@ def test_composite_isin_chunking(mock_get_max_in):
     mock_client.name = "teradata"
     mock_client.dvt_tuple_in_supported.return_value = False
 
-    df = pandas.DataFrame({"col1": ["a", "b", "c", "d", "e"], "col2": [1, 2, 3, 4, 5]})
-    ff = FilterField.composite_isin(mock_client, ["col1", "col2"], df)
+    rows = [("a", 1), ("b", 2), ("c", 3), ("d", 4), ("e", 5)]
+    ff = FilterField.composite_isin(mock_client, ["col1", "col2"], rows)
 
     assert ff.expr == ibis.or_
     # Chunked into sub-batches of 2
@@ -102,8 +102,8 @@ def test_composite_isin_tuple_in_chunking(mock_get_max_in):
     mock_client.name = "postgres"
     mock_client.dvt_tuple_in_supported.return_value = True
 
-    df = pandas.DataFrame({"col1": ["a", "b", "c", "d", "e"], "col2": [1, 2, 3, 4, 5]})
-    ff = FilterField.composite_isin(mock_client, ["col1", "col2"], df)
+    rows = [("a", 1), ("b", 2), ("c", 3), ("d", 4), ("e", 5)]
+    ff = FilterField.composite_isin(mock_client, ["col1", "col2"], rows)
 
     assert ff.expr == ibis.or_
     # Chunked into sub-batches of 2
@@ -214,23 +214,18 @@ def test_filter_field_large_or_compilation():
 
 
 def test_compile_tuple_in_timestamps_and_dates():
-    df = pandas.DataFrame(
-        {
-            "id": [1, 2, 3],
-            "ts": [
-                pandas.Timestamp("2026-08-04 07:12:44"),
-                datetime.date(2026, 8, 4),
-                None,
-            ],
-        }
-    )
+    rows = [
+        (1, datetime.datetime(2026, 8, 4, 7, 12, 44)),
+        (2, datetime.date(2026, 8, 4)),
+        (3, None),
+    ]
 
     for client_name in ["postgres", "oracle", "mssql"]:
         mock_client = mock.MagicMock()
         mock_client.name = client_name
         mock_client.dvt_tuple_in_supported.return_value = True
 
-        ff = FilterField.composite_isin(mock_client, ["id", "ts"], df)
+        ff = FilterField.composite_isin(mock_client, ["id", "ts"], rows)
         table = ibis.table([("id", "int64"), ("ts", "timestamp")], name="t")
         compiled = ff.compile(table)
         sql_str = str(compiled)
@@ -246,3 +241,100 @@ def test_compile_tuple_in_timestamps_and_dates():
             assert "'2026-08-04 07:12:44'" in sql_str
             assert "'2026-08-04'" in sql_str
             assert "NULL" in sql_str
+
+
+def test_compile_tuple_in_decimals():
+    """Decimal values must be rendered as fixed-point literals without precision loss.
+
+    str(Decimal) can produce scientific notation (e.g. 5.2E+29) and PyArrow sourced values
+    carry the full column scale (e.g. 38 trailing zeros for BigQuery BIGNUMERIC).
+    """
+    rows = [
+        (decimal.Decimal("323456789012345678901234567891"), "a"),
+        (
+            decimal.Decimal(
+                "223456789012345678901234567890.00000000000000000000000000000000000000"
+            ),
+            "b",
+        ),
+        (decimal.Decimal("5.2E+3"), "c"),
+        (decimal.Decimal("-12.3400"), "d"),
+    ]
+    mock_client = mock.MagicMock()
+    mock_client.name = "postgres"
+    mock_client.dvt_tuple_in_supported.return_value = True
+
+    ff = FilterField.composite_isin(mock_client, ["id", "col2"], rows)
+    table = ibis.table([("id", "decimal(38, 0)"), ("col2", "string")], name="t")
+    sql_str = str(ff.compile(table))
+
+    assert "(323456789012345678901234567891, 'a')" in sql_str
+    assert "(223456789012345678901234567890, 'b')" in sql_str
+    assert "(5200, 'c')" in sql_str
+    assert "(-12.34, 'd')" in sql_str
+    assert "E+" not in sql_str
+
+
+def test_compile_tuple_in_non_finite_decimal_raises():
+    """There is no portable unquoted SQL literal for NaN, so fail clearly rather than
+    emitting a bare NaN identifier. PyArrow cannot hold non-finite decimals so random row
+    sampling cannot produce these values in practice.
+    """
+    import pytest
+
+    mock_client = mock.MagicMock()
+    mock_client.name = "postgres"
+    mock_client.dvt_tuple_in_supported.return_value = True
+
+    ff = FilterField.composite_isin(
+        mock_client, ["id", "col2"], [(decimal.Decimal("NaN"), "a")]
+    )
+    table = ibis.table([("id", "decimal(38, 0)"), ("col2", "string")], name="t")
+    with pytest.raises(ValueError, match="non-finite"):
+        ff.compile(table)
+
+
+def test_compile_tuple_in_decimals_googlesql():
+    """BigQuery and Spanner need typed NUMERIC/BIGNUMERIC literals in tuple IN filters.
+
+    GoogleSQL parses unquoted decimal-point literals as FLOAT64 (losing precision) and
+    rejects unquoted integers beyond INT64.
+    """
+    rows = [
+        (decimal.Decimal("323456789012345678901234567891"), "a"),  # 30 int digits
+        (decimal.Decimal("12345678901234567890123456789"), "b"),  # 29 int digits
+        (decimal.Decimal("12.3400"), "c"),
+        (decimal.Decimal("0.1234567891"), "d"),  # 10 fractional digits
+        (decimal.Decimal("-5.2E+3"), "e"),
+    ]
+    table = ibis.table([("id", "decimal(76, 38)"), ("col2", "string")], name="t")
+
+    expected = {
+        "bigquery": [
+            "(BIGNUMERIC '323456789012345678901234567891', 'a')",
+            "(NUMERIC '12345678901234567890123456789', 'b')",
+            "(NUMERIC '12.34', 'c')",
+            "(BIGNUMERIC '0.1234567891', 'd')",
+            "(NUMERIC '-5200', 'e')",
+        ],
+        # Spanner has no BIGNUMERIC type.
+        "spanner": [
+            "(NUMERIC '323456789012345678901234567891', 'a')",
+            "(NUMERIC '12345678901234567890123456789', 'b')",
+            "(NUMERIC '12.34', 'c')",
+            "(NUMERIC '0.1234567891', 'd')",
+            "(NUMERIC '-5200', 'e')",
+        ],
+    }
+    for backend_name, expected_tuples in expected.items():
+        mock_client = mock.MagicMock()
+        mock_client.name = backend_name
+        mock_client.dvt_tuple_in_supported.return_value = True
+
+        ff = FilterField.composite_isin(mock_client, ["id", "col2"], rows)
+        sql_str = str(ff.compile(table))
+
+        for expected_tuple in expected_tuples:
+            assert expected_tuple in sql_str, (backend_name, sql_str)
+        if backend_name == "spanner":
+            assert "BIGNUMERIC" not in sql_str

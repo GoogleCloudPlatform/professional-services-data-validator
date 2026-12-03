@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from datetime import datetime, timedelta
+import decimal
 import json
 import logging
 import random
@@ -22,6 +23,7 @@ from google.cloud import bigquery
 import ibis
 import ibis.expr.datatypes as dt
 import pandas
+import pyarrow
 import pytest
 
 # Import tabulate here because it is lazily loaded which fails when fakefs is in play.
@@ -903,32 +905,43 @@ def test_console_data_shown_for_matching_validation_with_result_written_to_bq_in
     assert any([_ for _ in caplog_messages if _.startswith("Empty DataFrame")])
 
 
-def test_add_random_row_filter_composite_pk(module_under_test, monkeypatch):
-    """Test _add_random_row_filter() with composite primary key columns across hybrid backends.
+def _random_row_data_validation(
+    module_under_test,
+    monkeypatch,
+    query_schema: dict,
+    random_rows: pyarrow.Table,
+    primary_keys: list,
+    source_name: str = "postgres",
+    target_name: str = "mssql",
+):
+    """Return a DataValidation object ready for _add_random_row_filter().
 
-    Verifies that:
-    1. All composite primary key columns are sampled (k1, k2 -> target_k1, target_k2).
-    2. Column names are mapped from source to target key columns to prevent KeyError.
-    3. The native SQL tuple IN filter (expr == 'tuple_in') is applied to the source builder
-       when source_client.dvt_tuple_in_supported() is True (PostgreSQL).
-    4. The disjunctive OR-of-ANDs fallback filter (expr == ibis.or_) is applied to the target
-       builder when target_client.dvt_tuple_in_supported() is False (MSSQL).
+    The random row query is a real Ibis table expression so column types are realistic
+    and source_client.to_pyarrow() returns random_rows.
     """
     source_client = mock.MagicMock()
-
-    source_client.name = "postgres"
-    source_client.dvt_tuple_in_supported.return_value = True
+    source_client.name = source_name
+    source_client.dvt_tuple_in_supported.return_value = source_name in (
+        "postgres",
+        "oracle",
+    )
+    source_client.to_pyarrow.return_value = random_rows
     target_client = mock.MagicMock()
-    target_client.name = "mssql"
-    target_client.dvt_tuple_in_supported.return_value = False
+    target_client.name = target_name
+    target_client.dvt_tuple_in_supported.return_value = target_name in (
+        "postgres",
+        "oracle",
+    )
 
-    sample_df = pandas.DataFrame({"k1": [101, 102], "k2": ["A", "B"]})
-    source_client.execute.return_value = sample_df
+    query = ibis.table(ibis.schema(query_schema), name="random_rows")
+    monkeypatch.setattr(
+        module_under_test.RandomRowBuilder, "compile", lambda *args, **kwargs: query
+    )
 
     config_manager = mock.MagicMock()
     config_manager.primary_keys = [
-        {consts.CONFIG_SOURCE_COLUMN: "k1", consts.CONFIG_TARGET_COLUMN: "target_k1"},
-        {consts.CONFIG_SOURCE_COLUMN: "k2", consts.CONFIG_TARGET_COLUMN: "target_k2"},
+        {consts.CONFIG_SOURCE_COLUMN: src, consts.CONFIG_TARGET_COLUMN: tgt}
+        for src, tgt in primary_keys
     ]
     config_manager.random_row_batch_size.return_value = 10
     config_manager.validation_type = consts.ROW_VALIDATION
@@ -941,9 +954,33 @@ def test_add_random_row_filter_composite_pk(module_under_test, monkeypatch):
     dv = module_under_test.DataValidation.__new__(module_under_test.DataValidation)
     dv.config_manager = config_manager
     dv.validation_builder = mock.MagicMock()
+    return dv
+
+
+def test_add_random_row_filter_composite_pk(module_under_test, monkeypatch):
+    """Test _add_random_row_filter() with composite primary key columns across hybrid backends.
+
+    Verifies that:
+    1. All composite primary key columns are sampled (k1, k2 -> target_k1, target_k2).
+    2. Column names are mapped from source to target key columns to prevent KeyError.
+    3. The native SQL tuple IN filter (expr == 'tuple_in') is applied to the source builder
+       when source_client.dvt_tuple_in_supported() is True (PostgreSQL).
+    4. The disjunctive OR-of-ANDs fallback filter (expr == ibis.or_) is applied to the target
+       builder when target_client.dvt_tuple_in_supported() is False (MSSQL).
+    """
+    random_rows = pyarrow.table({"k1": [101, 102], "k2": ["A", "B"]})
+    dv = _random_row_data_validation(
+        module_under_test,
+        monkeypatch,
+        {"k1": "int64", "k2": "string"},
+        random_rows,
+        [("k1", "target_k1"), ("k2", "target_k2")],
+    )
 
     dv._add_random_row_filter()
 
+    dv.config_manager.source_client.to_pyarrow.assert_called_once()
+    dv.config_manager.source_client.execute.assert_not_called()
     dv.validation_builder.source_builder.add_filter_field.assert_called_once()
     dv.validation_builder.target_builder.add_filter_field.assert_called_once()
 
@@ -957,5 +994,179 @@ def test_add_random_row_filter_composite_pk(module_under_test, monkeypatch):
     # Source client (PostgreSQL) has dvt_tuple_in_supported = True, so native tuple_in filter is generated
     assert source_filter.expr == "tuple_in"
     assert source_filter.left == ["k1", "k2"]
+    assert source_filter.right == [(101, "A"), (102, "B")]
     # Target client (MSSQL) has dvt_tuple_in_supported = False, falling back to disjunctive OR-of-ANDs filter (ibis.or_)
     assert target_filter.expr == ibis.or_
+    assert [[eq.left_field for eq in row.left] for row in target_filter.left] == [
+        ["target_k1", "target_k2"],
+        ["target_k1", "target_k2"],
+    ]
+    assert [[eq.right for eq in row.left] for row in target_filter.left] == [
+        [101, "A"],
+        [102, "B"],
+    ]
+
+
+def test_add_random_row_filter_composite_pk_with_null(module_under_test, monkeypatch):
+    """A null key value must become IS NULL, not an equality with NaN or None."""
+    random_rows = pyarrow.table(
+        {"k1": pyarrow.array([1, None], pyarrow.int64()), "k2": ["A", "B"]}
+    )
+    dv = _random_row_data_validation(
+        module_under_test,
+        monkeypatch,
+        {"k1": "int64", "k2": "string"},
+        random_rows,
+        [("k1", "k1"), ("k2", "k2")],
+        source_name="mssql",
+    )
+
+    dv._add_random_row_filter()
+
+    source_filter = dv.validation_builder.source_builder.add_filter_field.call_args[0][
+        0
+    ]
+    row1, row2 = source_filter.left
+    # Integer survives as int, pandas would have converted the column to float.
+    assert row1.left[0].right == 1
+    assert isinstance(row1.left[0].right, int)
+    assert row2.left[0].expr == ibis.expr.types.ColumnExpr.isnull
+    assert row2.left[0].left_field == "k1"
+
+
+@pytest.mark.parametrize(
+    "arrow_type,ibis_type,values",
+    [
+        (
+            pyarrow.decimal128(38, 0),
+            "decimal(38, 0)",
+            [
+                decimal.Decimal("323456789012345678901234567891"),
+                decimal.Decimal("-223456789012345678901234567890"),
+            ],
+        ),
+        (
+            pyarrow.decimal256(76, 38),
+            "decimal(76, 38)",
+            [
+                decimal.Decimal("323456789012345678901234567891"),
+                decimal.Decimal("1.5"),
+            ],
+        ),
+    ],
+)
+def test_add_random_row_filter_large_decimal_pk(
+    module_under_test, monkeypatch, arrow_type, ibis_type, values
+):
+    """Large decimal keys must reach the filter as exact decimal.Decimal values (issue-1822)."""
+    random_rows = pyarrow.table({"id": pyarrow.array(values, arrow_type)})
+    dv = _random_row_data_validation(
+        module_under_test,
+        monkeypatch,
+        {"id": ibis_type},
+        random_rows,
+        [("id", "id")],
+    )
+
+    dv._add_random_row_filter()
+
+    dv.validation_builder.add_filter.assert_called_once()
+    filter_field = dv.validation_builder.add_filter.call_args[0][0]
+    for key in (consts.CONFIG_FILTER_SOURCE_VALUE, consts.CONFIG_FILTER_TARGET_VALUE):
+        assert all(isinstance(_, decimal.Decimal) for _ in filter_field[key])
+        assert filter_field[key] == values
+
+
+def test_add_random_row_filter_empty_result(module_under_test, monkeypatch):
+    """No random rows means no filter is added."""
+    random_rows = pyarrow.table({"id": pyarrow.array([], pyarrow.int64())})
+    dv = _random_row_data_validation(
+        module_under_test,
+        monkeypatch,
+        {"id": "int64"},
+        random_rows,
+        [("id", "id")],
+    )
+
+    dv._add_random_row_filter()
+
+    dv.validation_builder.add_filter.assert_not_called()
+    dv.validation_builder.source_builder.add_filter_field.assert_not_called()
+    dv.validation_builder.target_builder.add_filter_field.assert_not_called()
+
+
+def test_prepare_pk_filter_values_decimals_unchanged(module_under_test):
+    """Decimal values from PyArrow are passed through unchanged, None stays None."""
+    values = [
+        decimal.Decimal("323456789012345678901234567891"),
+        decimal.Decimal("1.50"),
+        None,
+    ]
+    client = mock.MagicMock()
+    client.name = "postgres"
+    result = module_under_test.DataValidation._prepare_pk_filter_values(
+        values=values,
+        col_type=dt.Decimal(38, 2),
+        client=client,
+        raw_data_types={},
+        col_name="id",
+        is_binary=False,
+    )
+    assert result == values
+    assert all(a is b for a, b in zip(result, values))
+
+
+def test_prepare_pk_filter_values_binary(module_under_test):
+    """Hex strings are cast back to binary, None stays None."""
+    client = mock.MagicMock()
+    client.name = "postgres"
+    result = module_under_test.DataValidation._prepare_pk_filter_values(
+        values=["0aff", None],
+        col_type=dt.string,
+        client=client,
+        raw_data_types={},
+        col_name="id",
+        is_binary=True,
+    )
+    assert result[0].type().is_binary()
+    assert result[1] is None
+
+
+def test_prepare_pk_filter_values_oracle_case_insensitivity(module_under_test):
+    """Verify _prepare_pk_filter_values case-folds column name when looking up Oracle padded char types."""
+    oracle_client = mock.MagicMock()
+    oracle_client.name = "oracle"
+    oracle_client.is_char_type_padded.return_value = True
+
+    raw_data_types = {
+        "course_id": ("CHAR", "CHAR", 10, 10, 10, 0, True),
+    }
+
+    values = ["ALG001", "ALG002"]
+    # Pass uppercase column name
+    result = module_under_test.DataValidation._prepare_pk_filter_values(
+        values=values,
+        col_type=dt.string,
+        client=oracle_client,
+        raw_data_types=raw_data_types,
+        col_name="COURSE_ID",
+        is_binary=False,
+    )
+    assert result == ["ALG001    ", "ALG002    "]
+
+
+def test_prepare_pk_filter_values_oracle_padded_char_with_null(module_under_test):
+    """Nulls in an Oracle padded CHAR key stay None rather than being padded."""
+    oracle_client = mock.MagicMock()
+    oracle_client.name = "oracle"
+    oracle_client.is_char_type_padded.return_value = True
+
+    result = module_under_test.DataValidation._prepare_pk_filter_values(
+        values=["ALG001", None],
+        col_type=dt.string,
+        client=oracle_client,
+        raw_data_types={"course_id": ("CHAR", "CHAR", 10, 10, 10, 0, True)},
+        col_name="course_id",
+        is_binary=False,
+    )
+    assert result == ["ALG001    ", None]
