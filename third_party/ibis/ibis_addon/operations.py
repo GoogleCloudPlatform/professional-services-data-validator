@@ -370,6 +370,7 @@ BigQueryExprTranslator._registry[BinaryLength] = bigquery_registry.format_binary
 BigQueryExprTranslator._registry[ops.ExtractEpochSeconds] = (
     bigquery_registry.extract_epoch_seconds
 )
+BigQueryExprTranslator._registry[ops.Literal] = bigquery_registry.format_literal
 
 AlchemyExprTranslator._registry[RawSQL] = format_raw_sql
 AlchemyExprTranslator._registry[ops.HashBytes] = format_hashbytes_alchemy
@@ -387,6 +388,7 @@ ImpalaExprTranslator._registry[ops.HashBytes] = impala_registry.sa_format_hashby
 ImpalaExprTranslator._registry[ops.RandomScalar] = fixed_arity("RAND", 0)
 ImpalaExprTranslator._registry[ops.Strftime] = impala_registry.sa_strftime
 ImpalaExprTranslator._registry[BinaryLength] = fixed_arity("length", 1)
+ImpalaExprTranslator._registry[ops.Literal] = impala_registry.sa_literal
 
 if OracleExprTranslator:
     OracleExprTranslator._registry[RawSQL] = sa_format_raw_sql
@@ -413,6 +415,7 @@ PostgreSQLExprTranslator._registry[PaddedCharLength] = (
 )
 
 
+MsSqlExprTranslator._registry[ops.Literal] = mssql_registry.sa_format_literal
 MsSqlExprTranslator._registry[ops.HashBytes] = mssql_registry.sa_format_hashbytes
 MsSqlExprTranslator._registry[RawSQL] = sa_format_raw_sql
 MsSqlExprTranslator._registry[ops.StringJoin] = mssql_registry.sa_string_join

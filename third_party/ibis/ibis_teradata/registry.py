@@ -27,6 +27,10 @@ from ibis.backends.base.sql.registry import (
     literal as ibis_literal,
     operation_registry,
 )
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    is_finite_decimal_literal,
+)
 from third_party.ibis.ibis_teradata.datatypes import ibis_type_to_teradata_type
 
 _operation_registry = operation_registry.copy()
@@ -350,10 +354,14 @@ def _string_literal_format(translator, op):
 
 def _literal(t, op):
     dtype = op.dtype
-    if dtype.is_string():
+    if op.value is None:
+        return "NULL"
+    elif dtype.is_string():
         return _string_literal_format(t, op)
     elif dtype.is_time():  # The base backend does not have a renderer for TIME Literals
         return f"TIME '{op.value.isoformat()}'"
+    elif is_finite_decimal_literal(op):
+        return format_decimal_literal(op.value)
     else:
         return ibis_literal(t, op)
 
