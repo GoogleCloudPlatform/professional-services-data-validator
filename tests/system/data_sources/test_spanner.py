@@ -488,6 +488,30 @@ def test_column_validation_uuid_to_bigquery():
     )
 
 
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_uuid_from_bigquery():
+    """Test column validation with BigQuery STRING UUIDs as source and Spanner UUID as target"""
+    parser = cli_tools.configure_arg_parser()
+    args = parser.parse_args(
+        [
+            "validate",
+            "column",
+            "-sc=bq-conn",
+            "-tc=spanner-conn",
+            "-tbls=pso_data_validator.dvt_uuid_id",
+            "--filter-status=fail",
+            "--count=*",
+            "--min=*",
+            "--max=*",
+        ]
+    )
+    df = run_test_from_cli_args(args)
+    assert len(df) == 0, f"Unexpected validation failures: {df}"
+
+
 ###############################
 # ROW VALIDATION
 ###############################
