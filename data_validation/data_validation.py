@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import datetime
 import json
 import logging
 import warnings
@@ -21,6 +22,7 @@ from typing import TYPE_CHECKING
 
 import ibis
 import pandas
+import pyarrow as pa
 
 from data_validation import combiner, consts, metadata, util
 from data_validation.config_manager import ConfigManager
@@ -485,6 +487,44 @@ class DataValidation(object):
                 logging.error(target_tbl.schema)
                 logging.error(target_tbl)
             raise e
+
+        self.run_metadata.end_time = datetime.datetime.now(datetime.timezone.utc)
+        summary_cols = [
+            consts.CONFIG_PRIMARY_KEYS,
+            consts.VALIDATION_STATUS,
+            consts.SOURCE_AGG_VALUE,
+            consts.TARGET_AGG_VALUE,
+        ]
+        summary_table = (
+            pa.Table.from_pandas(result_df[summary_cols], preserve_index=False)
+            if not result_df.empty
+            else pa.schema([(col, pa.string()) for col in summary_cols]).empty_table()
+        )
+        combiner.get_summary(self.run_metadata, summary_table, source_tbl, target_tbl)
+
+        num_rows = len(result_df)
+        result_df[consts.CONFIG_RUN_ID] = pandas.Series(
+            [self.run_metadata.run_id] * num_rows,
+            index=result_df.index,
+            dtype="object",
+        )
+        result_df[consts.CONFIG_LABELS] = pandas.Series(
+            [self.run_metadata.labels for _ in range(num_rows)],
+            index=result_df.index,
+            dtype="object",
+        )
+        result_df[consts.CONFIG_START_TIME] = pandas.Series(
+            pandas.to_datetime(
+                [self.run_metadata.start_time] * num_rows, utc=True
+            ).astype("datetime64[ns, UTC]"),
+            index=result_df.index,
+        )
+        result_df[consts.CONFIG_END_TIME] = pandas.Series(
+            pandas.to_datetime(
+                [self.run_metadata.end_time] * num_rows, utc=True
+            ).astype("datetime64[ns, UTC]"),
+            index=result_df.index,
+        )
 
         return result_df
 

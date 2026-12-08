@@ -18,7 +18,6 @@ To avoid data precision loss, a BigQuery data type as closely matching the
 original data type is used.
 """
 
-import datetime
 import decimal
 import json
 import logging
@@ -159,13 +158,8 @@ def _format_key_value(col: pa.ChunkedArray):
     return pc.cast(col, pa.string())
 
 
-def _empty_report_table(run_metadata: "RunMetadata") -> pa.Table:
-    """Return an empty report table with the standard 20-column schema."""
-    start_time_type = (
-        pa.scalar(run_metadata.start_time).type
-        if run_metadata.start_time is not None
-        else pa.timestamp("us", tz="UTC")
-    )
+def _empty_report_table() -> pa.Table:
+    """Return an empty report table with the standard 16-column combiner schema."""
     return pa.schema(
         [
             (consts.VALIDATION_NAME, pa.string()),
@@ -184,10 +178,6 @@ def _empty_report_table(run_metadata: "RunMetadata") -> pa.Table:
             (consts.VALIDATION_PCT_DIFFERENCE, pa.float64()),
             (consts.VALIDATION_PCT_THRESHOLD, pa.float64()),
             (consts.VALIDATION_STATUS, pa.string()),
-            (consts.CONFIG_RUN_ID, pa.string()),
-            (consts.CONFIG_LABELS, pa.list_(pa.list_(pa.string()))),
-            (consts.CONFIG_START_TIME, start_time_type),
-            (consts.CONFIG_END_TIME, pa.timestamp("us", tz="UTC")),
         ]
     ).empty_table()
 
@@ -329,7 +319,6 @@ def generate_report(
         is_value_comparison,
         verbose,
     )
-    _get_summary(run_metadata, result_table, source_table, target_table)
     result_df = result_table.to_pandas(
         timestamp_as_object=False, coerce_temporal_nanoseconds=True
     )
@@ -425,19 +414,13 @@ def join_and_unpivot(
     )
     num_rows = aligned.num_rows
     slices = []
-    run_metadata.end_time = datetime.datetime.now(datetime.timezone.utc)
 
     # If the number of rows is null (usually row validation) or there are no value
     # columns, return an empty table
     if num_rows == 0 or not value_columns:
-        return _empty_report_table(run_metadata)
+        return _empty_report_table()
 
-    # 3. Many columns in the report are common across all validations, compute these once
-    run_id_col = pa.repeat(run_metadata.run_id, num_rows)
-    labels_col = pa.repeat(run_metadata.labels, num_rows)
-    start_time_col = pa.repeat(run_metadata.start_time, num_rows)
-    end_time_col = pa.repeat(run_metadata.end_time, num_rows)
-    # Column of null values, created once and reused
+    # 3. Column of null values, created once and reused
     string_nulls_col = pa.nulls(num_rows, type=pa.string())
     float_nulls_col = pa.nulls(num_rows, type=pa.float64())
     both_present = pc.and_kleene(
@@ -570,10 +553,6 @@ def join_and_unpivot(
                 consts.VALIDATION_PCT_DIFFERENCE: pct_difference,
                 consts.VALIDATION_PCT_THRESHOLD: threshold,
                 consts.VALIDATION_STATUS: is_successful,
-                consts.CONFIG_RUN_ID: run_id_col,
-                consts.CONFIG_LABELS: labels_col,
-                consts.CONFIG_START_TIME: start_time_col,
-                consts.CONFIG_END_TIME: end_time_col,
             }
         )
         slices.append(col_slice)
@@ -682,7 +661,7 @@ def _log_validation_summary(
     )
 
 
-def _get_summary(
+def get_summary(
     run_metadata: "RunMetadata",
     result_table: pa.Table,
     source_table: pa.Table,
