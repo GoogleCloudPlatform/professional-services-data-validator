@@ -662,6 +662,34 @@ def test_config_manager_is_uuid(
 
 
 @pytest.mark.parametrize(
+    ("source_type,target_type,expected_calc,expected_cast"),
+    (
+        ("uuid", "string", consts.CONFIG_CAST, consts.CONFIG_CAST_UUID_STRING),
+        # UUID stored as a string in the source but a UUID type in the target (issue-1881).
+        ("string", "uuid", consts.CONFIG_CAST, consts.CONFIG_CAST_UUID_STRING),
+        ("!string", "!uuid", consts.CONFIG_CAST, consts.CONFIG_CAST_UUID_STRING),
+        ("binary", "uuid", consts.CONFIG_CAST, consts.CONFIG_CAST_UUID_STRING),
+        ("string", "string", consts.CALC_FIELD_LENGTH, None),
+    ),
+)
+def test_append_pre_agg_calc_field_uuid(
+    module_under_test, source_type, target_type, expected_calc, expected_cast
+):
+    """A UUID on either side is cast to a UUID string rather than measured by length."""
+    config_manager = module_under_test.ConfigManager(
+        copy.deepcopy(SAMPLE_CONFIG), MockIbisClient(), MockIbisClient(), verbose=False
+    )
+
+    config_manager.append_pre_agg_calc_field(
+        "col_a", "col_a", "min", source_type, target_type, 0
+    )
+
+    calc_fields = config_manager.config[consts.CONFIG_CALCULATED_FIELDS]
+    assert [_[consts.CONFIG_TYPE] for _ in calc_fields] == [expected_calc]
+    assert calc_fields[0].get(consts.CONFIG_DEFAULT_CAST) == expected_cast
+
+
+@pytest.mark.parametrize(
     "source_name,target_name,check_client,expect_source_called,expect_target_called,expected_result",
     [
         ("bigquery", "postgres", "mssql", False, False, False),
