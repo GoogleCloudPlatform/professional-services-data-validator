@@ -15,6 +15,7 @@
 import base64
 import datetime
 import decimal
+import uuid
 from types import SimpleNamespace
 from unittest import mock
 
@@ -107,6 +108,7 @@ def _b64(value: bytes) -> bytes:
         (TypeCode.TIMESTAMP, pyarrow.timestamp("us", tz="UTC")),
         (TypeCode.NUMERIC, pyarrow.decimal128(38, 9)),
         (TypeCode.JSON, pyarrow.string()),
+        (TypeCode.UUID, pyarrow.string()),
     ],
 )
 def test_arrow_type_from_spanner_field(type_code, expected_type):
@@ -119,6 +121,7 @@ def test_arrow_type_from_spanner_field(type_code, expected_type):
         (TypeCode.INT64, pyarrow.list_(pyarrow.int64())),
         (TypeCode.BYTES, pyarrow.list_(pyarrow.binary())),
         (TypeCode.NUMERIC, pyarrow.list_(pyarrow.decimal128(38, 9))),
+        (TypeCode.UUID, pyarrow.list_(pyarrow.string())),
     ],
 )
 def test_arrow_type_from_spanner_field_array(element_code, expected_type):
@@ -133,7 +136,6 @@ def test_arrow_type_from_spanner_field_array(element_code, expected_type):
         TypeCode.PROTO,
         TypeCode.ENUM,
         TypeCode.INTERVAL,
-        TypeCode.UUID,
         TypeCode.TYPE_CODE_UNSPECIFIED,
     ],
 )
@@ -235,6 +237,36 @@ def test_record_batches_from_result_arrays():
             "col_json_array": ['{"k":"v"}', None],
         },
         {"col_int64s": None, "col_bytes_array": None, "col_json_array": None},
+    ]
+
+
+def test_record_batches_from_result_uuid():
+    """UUID values arrive as uuid.UUID objects and become strings (issue-1881)."""
+    uuid_a = uuid.UUID("387bdc3b-2184-43b2-8ec2-3ac791c5b0f1")
+    uuid_b = uuid.UUID("397bdc3b-2184-43b2-8ec2-3ac791c5b0f1")
+    fields = [
+        _field("col_uuid", TypeCode.UUID),
+        _field("col_uuid_array", TypeCode.ARRAY, TypeCode.UUID),
+    ]
+    rows = [
+        [uuid_a, [uuid_a, None, uuid_b]],
+        [None, None],
+    ]
+
+    schema, batches = record_batches_from_result(_FakeResult(fields, rows))
+
+    assert schema.field("col_uuid").type == pyarrow.string()
+    assert schema.field("col_uuid_array").type == pyarrow.list_(pyarrow.string())
+    assert pyarrow.Table.from_batches(batches).to_pylist() == [
+        {
+            "col_uuid": "387bdc3b-2184-43b2-8ec2-3ac791c5b0f1",
+            "col_uuid_array": [
+                "387bdc3b-2184-43b2-8ec2-3ac791c5b0f1",
+                None,
+                "397bdc3b-2184-43b2-8ec2-3ac791c5b0f1",
+            ],
+        },
+        {"col_uuid": None, "col_uuid_array": None},
     ]
 
 

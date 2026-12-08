@@ -959,15 +959,18 @@ class ConfigManager(object):
             depth = 1
             calc_func = consts.CALC_FIELD_LENGTH
 
+        elif self._is_uuid(column_type, target_column_type):
+            # This needs to come before the string and binary checks because the UUID may
+            # only be a UUID data type on one side, the other side can be a string (e.g.
+            # BigQuery) or binary (e.g. Oracle) column.
+            calc_func = consts.CONFIG_CAST
+            cast_type = consts.CONFIG_CAST_UUID_STRING
+
         elif column_type in ["string", "!string"]:
             if self._is_sql_server_text(source_column, target_column):
                 calc_func = consts.CALC_FIELD_BYTE_LENGTH
             else:
                 calc_func = consts.CALC_FIELD_LENGTH
-
-        elif self._is_uuid(column_type, target_column_type):
-            calc_func = consts.CONFIG_CAST
-            cast_type = consts.CONFIG_CAST_UUID_STRING
 
         elif column_type in ["binary", "!binary"]:
             calc_func = consts.CALC_FIELD_BYTE_LENGTH

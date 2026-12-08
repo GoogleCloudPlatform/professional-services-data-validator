@@ -42,6 +42,7 @@ _SCALAR_ARROW_TYPES = {
     TypeCode.TIMESTAMP: pa.timestamp("us", tz="UTC"),
     TypeCode.NUMERIC: pa.decimal128(38, 9),
     TypeCode.JSON: pa.string(),
+    TypeCode.UUID: pa.string(),
 }
 
 
@@ -71,6 +72,9 @@ def _value_converter(field_type: Type) -> Optional[Callable]:
         return base64.b64decode
     if typ == TypeCode.JSON:
         return lambda value: value.serialize()
+    if typ == TypeCode.UUID:
+        # google-cloud-spanner returns uuid.UUID objects, DVT represents UUIDs as strings.
+        return str
     if typ == TypeCode.ARRAY:
         element_converter = _value_converter(field_type.array_element_type)
         if element_converter is None:
