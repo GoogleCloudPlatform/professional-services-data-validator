@@ -238,6 +238,11 @@ VALIDATE_COLUMN_HELP_TEXT = "Run a column validation"
 VALIDATE_ROW_HELP_TEXT = "Run a row validation"
 VALIDATE_SCHEMA_HELP_TEXT = "Run a schema validation"
 VALIDATE_CUSTOM_QUERY_HELP_TEXT = "Run a custom query validation"
+CONTINUE_ON_ERROR_HELP_TEXT = (
+    "When running multiple validations, log any validation that raises an exception "
+    "and continue with the rest instead of stopping. An error listing the failed "
+    "validations is raised once all of them have been attempted."
+)
 
 
 class deprecate_action(argparse.Action):
@@ -502,6 +507,11 @@ def _configure_validation_config_parser(subparsers):
         help="Prints source and target SQL to stdout in lieu of performing a validation.",
     )
     run_parser.add_argument(
+        "--continue-on-error",
+        action="store_true",
+        help=CONTINUE_ON_ERROR_HELP_TEXT,
+    )
+    run_parser.add_argument(
         "--config-file",
         "-c",
         help="YAML Config File path to be used for building or running validations.",
@@ -623,6 +633,11 @@ def _configure_validate_parser(subparsers):
         "-dr",
         action="store_true",
         help="Prints source and target SQL to stdout in lieu of performing a validation.",
+    )
+    validate_parser.add_argument(
+        "--continue-on-error",
+        action="store_true",
+        help=CONTINUE_ON_ERROR_HELP_TEXT,
     )
 
     validate_subparsers = validate_parser.add_subparsers(dest="validate_cmd")
