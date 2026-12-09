@@ -24,6 +24,7 @@ import pytest
 from data_validation import cli_tools, consts, gcs_helper
 
 TEST_CONN = '{"source_type":"Example"}'
+VALIDATE_COLUMN_ARGS = ["column", "-sc", "src", "-tc", "tgt", "-tbls", "a.b,c.d"]
 CLI_ARGS = {
     "command": "validate",
     "validate_cmd": "column",
@@ -1225,9 +1226,6 @@ def test_configs_run_concurrency():
     assert parser.parse_args(args).concurrency == 1
     assert parser.parse_args(args + ["--concurrency", "3"]).concurrency == 3
     assert parser.parse_args(args + ["--concurrency", "128"]).concurrency == 128
-
-
-VALIDATE_COLUMN_ARGS = ["column", "-sc", "src", "-tc", "tgt", "-tbls", "a.b,c.d"]
 
 
 @pytest.mark.parametrize(

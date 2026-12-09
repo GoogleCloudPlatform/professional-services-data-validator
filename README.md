@@ -541,11 +541,14 @@ For example, this flag can be used as follows:
 #### Continue on Error
 
 By default, when a `validate` command covers multiple tables (for example, `-tbls` with a list of tables or the
-output of `find-tables`), the first validation that raises an exception stops the run and the remaining tables are
-not validated. The `--continue-on-error` flag logs the exception, including the table name, and continues with the
-next table. After all tables have been attempted, DVT raises an exception that lists the validations that failed, so
-the command still exits with an error. The same flag is available on `configs run`, where it applies to the
-validations within each YAML file.
+output of `find-tables`), the first validation that raises an execution exception stops the run and the remaining
+tables are not validated. The `--continue-on-error` flag logs the exception and continues with the next table. After
+all tables have been attempted, DVT raises a single exception listing the validations that failed, so the command
+still exits non-zero. The same flag is available on `configs run`, where it applies to the validations within each
+YAML file.
+
+On `validate`, `--continue-on-error` must be passed before the validation type (`column`, `row`, `schema`, or
+`custom-query`), for example:
 
 ```shell
 data-validation validate --continue-on-error column \
@@ -555,7 +558,10 @@ data-validation validate --continue-on-error column \
   --count="*"
 ```
 
-A reported validation status of `fail` is not an exception, so it never stops a run with or without this flag.
+Notes:
+* `--continue-on-error` applies only while executing validations (after validation configurations have been built
+  for all tables). The flag has no effect when generating runtime configuration or config files.
+* A reported validation status of `fail` is not an exception, so it never stops a run with or without this flag.
 
 #### Random Row Validation
 Data Validation Tool supports validating a subset of random rows across two tables. We recommend that this feature be used for fewer than 10,000 rows with a single primary key and fewer than 1,000 rows with composite primary keys. Please review the [Random Row Validation](docs/random_row_validation.md) page for more details.
