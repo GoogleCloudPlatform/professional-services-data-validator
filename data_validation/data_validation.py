@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING
 
 import ibis
 import pandas
-import pyarrow as pa
 
 from data_validation import combiner, consts, metadata, util
 from data_validation.config_manager import ConfigManager
@@ -468,7 +467,7 @@ class DataValidation(object):
             target_tbl = futures[1].result()
 
         try:
-            result_df = util.timed_call(
+            result_table = util.timed_call(
                 "Generate report",
                 combiner.generate_report,
                 self.run_metadata,
@@ -489,18 +488,11 @@ class DataValidation(object):
             raise e
 
         self.run_metadata.end_time = datetime.datetime.now(datetime.timezone.utc)
-        summary_cols = [
-            consts.CONFIG_PRIMARY_KEYS,
-            consts.VALIDATION_STATUS,
-            consts.SOURCE_AGG_VALUE,
-            consts.TARGET_AGG_VALUE,
-        ]
-        summary_table = (
-            pa.Table.from_pandas(result_df[summary_cols], preserve_index=False)
-            if not result_df.empty
-            else pa.schema([(col, pa.string()) for col in summary_cols]).empty_table()
+        combiner.get_summary(self.run_metadata, result_table, source_tbl, target_tbl)
+
+        result_df = result_table.to_pandas(
+            timestamp_as_object=False, coerce_temporal_nanoseconds=True
         )
-        combiner.get_summary(self.run_metadata, summary_table, source_tbl, target_tbl)
 
         num_rows = len(result_df)
         result_df[consts.CONFIG_RUN_ID] = pandas.Series(

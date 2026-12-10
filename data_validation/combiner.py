@@ -28,7 +28,6 @@ import pyarrow.compute as pc
 from data_validation import consts
 
 if TYPE_CHECKING:
-    from pandas import DataFrame
     from data_validation.metadata import RunMetadata
 
 COMBINER_GET_SUMMARY_EXC_TEXT = (
@@ -297,12 +296,12 @@ def generate_report(
     join_on_fields=(),
     is_value_comparison=False,
     verbose=False,
-) -> "DataFrame":
+) -> pa.Table:
     """Combine results into a report.
 
     Returns:
-        pandas.DataFrame:
-            A pandas DataFrame with the results of the validation in the same
+        pyarrow.Table:
+            A PyArrow Table with the results of the validation in the same
             schema as the report table.
     """
 
@@ -311,7 +310,7 @@ def generate_report(
     # ignoring an extra target column, when joining and comparing columns by name below.
     _check_schema_names(source_table, target_table)
     join_on_fields = tuple(join_on_fields)
-    result_table = join_and_unpivot(
+    return join_and_unpivot(
         run_metadata,
         source_table,
         target_table,
@@ -319,10 +318,6 @@ def generate_report(
         is_value_comparison,
         verbose,
     )
-    result_df = result_table.to_pandas(
-        timestamp_as_object=False, coerce_temporal_nanoseconds=True
-    )
-    return result_df
 
 
 def _join_source_and_target(
