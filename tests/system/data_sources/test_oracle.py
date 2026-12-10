@@ -897,7 +897,6 @@ def test_row_validation_vol_composite_pk_to_postgres():
     new=mock_get_connection_config,
 )
 def test_row_validation_comp_fields_oracle_to_postgres():
-    # TODO Change cols below to include col_num_38 when issue-1454 is complete.
     # TODO Change cols below to include col_json/col_jsonb when issue-1338 is complete.
     # Excluded col_float32,col_float64 due to the lossy nature of BINARY_FLOAT/DOUBLE.
     cols = ",".join(
@@ -908,7 +907,6 @@ def test_row_validation_comp_fields_oracle_to_postgres():
             not in (
                 "col_float32",
                 "col_float64",
-                "col_num_38",
                 "col_json",
                 "col_jsonb",
             )
