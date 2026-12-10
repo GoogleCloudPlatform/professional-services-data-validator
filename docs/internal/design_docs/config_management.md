@@ -87,8 +87,9 @@ PostgreSQL clients; it does not support all backends.
 
 All files are attempted even if loading or executing one fails, and a combined
 validation exception is raised afterwards. A failure can stop remaining
-validations in its file, as with serial runs. Reported validation failures are
-not execution exceptions.
+validations in its file, as with serial runs, unless `--continue-on-error` is
+set, in which case the failure is logged and the remaining validations in the
+file still run. Reported validation failures are not execution exceptions.
 
 Complete report and dry-run output blocks are serialized, but file completion
 order is not guaranteed. Run-ID/config-file logging helps identify validations

@@ -31,7 +31,7 @@ dependencies = [
     "google-cloud-bigquery>=3.25.0",
     "google-cloud-bigquery-storage>=2.26.0",
     "google-cloud-secret-manager>=2.20.2",
-    "google-cloud-spanner>=3.49.1",
+    "google-cloud-spanner>=3.62.0",  # TypeCode.UUID and UUID value decoding (issue-1881)
     "google-cloud-storage>=2.18.2",
     "ibis-framework==7.1.0",
     "impyla>=0.19.0",

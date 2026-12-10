@@ -25,6 +25,10 @@ from ibis.backends.base.sql.alchemy.registry import _literal as base_literal
 
 from ibis.backends.base.sql.alchemy import get_sqla_table
 from ibis.backends.base.sql.alchemy.registry import get_col
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    is_finite_decimal_literal,
+)
 from third_party.ibis.ibis_mssql import registry as mssql_registry
 
 
@@ -207,10 +211,18 @@ def sa_whitespace_rstrip(t, op):
 
 
 def sa_literal(t, op):
-    if op.dtype.is_timestamp() and op.dtype.timezone:
+    dtype = op.dtype
+    value = op.value
+
+    if value is None:
+        return sa.null()
+
+    if dtype.is_timestamp() and dtype.timezone:
         # Sybase ASE does not have a time zoned data type.
-        value = op.value.replace(tzinfo=None)
+        value = value.replace(tzinfo=None)
         return sa.literal(value)
+    elif is_finite_decimal_literal(op):
+        return sa.literal_column(format_decimal_literal(value))
     else:
         return base_literal(t, op)
 

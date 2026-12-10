@@ -16,6 +16,12 @@ import ibis.expr.operations as ops
 import ibis.expr.datatypes as dt
 from ibis.backends.base.sql import compiler as sql_compiler
 from ibis.backends.bigquery.registry import OPERATION_REGISTRY, bigquery_cast
+from ibis.backends.bigquery.registry import _literal as bigquery_literal
+
+from third_party.ibis.ibis_addon.literals import (
+    format_googlesql_numeric_literal,
+    is_finite_decimal_literal,
+)
 
 _registry = OPERATION_REGISTRY.copy()
 
@@ -135,10 +141,24 @@ def _extract_epoch_seconds(
     return f"UNIX_SECONDS({arg_formatted})"
 
 
+def _literal(translator: sql_compiler.ExprTranslator, op: ops.Literal) -> str:
+    """Format literals for Spanner SQL.
+
+    Finite decimals are written as NUMERIC '<fixed-point>' because Spanner has no
+    BIGNUMERIC type and the upstream BigQuery formatter can emit BIGNUMERIC, scientific
+    notation (e.g. NUMERIC '5.2E+3') or raise for decimal types other than (38, 9) and
+    (76, 38). Everything else, including NULL and NaN, uses the upstream formatter.
+    """
+    if op.dtype.is_decimal() and is_finite_decimal_literal(op):
+        return format_googlesql_numeric_literal(op.value, allow_bignumeric=False)
+    return bigquery_literal(translator, op)
+
+
 _registry.update(
     {
         ops.Cast: _cast,
         ops.ExtractEpochSeconds: _extract_epoch_seconds,
+        ops.Literal: _literal,
         ops.Strftime: _compiles_strftime,
     }
 )
