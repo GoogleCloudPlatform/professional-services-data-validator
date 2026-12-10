@@ -24,6 +24,7 @@ import pytest
 from data_validation import cli_tools, consts, gcs_helper
 
 TEST_CONN = '{"source_type":"Example"}'
+VALIDATE_COLUMN_ARGS = ["column", "-sc", "src", "-tc", "tgt", "-tbls", "a.b,c.d"]
 CLI_ARGS = {
     "command": "validate",
     "validate_cmd": "column",
@@ -244,6 +245,22 @@ def test_configure_arg_parser_list_connections():
 
     assert args.command == "connections"
     assert args.connect_cmd == "list"
+
+
+def test_configure_arg_parser_test_connection():
+    parser = cli_tools.configure_arg_parser()
+    args = parser.parse_args(["connections", "test", "-c", "my_conn"])
+
+    assert args.command == "connections"
+    assert args.connect_cmd == "test"
+    assert args.connection_name == "my_conn"
+
+
+def test_configure_arg_parser_test_connection_needs_name(capsys):
+    parser = cli_tools.configure_arg_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["connections", "test"])
+    assert "--connection-name" in capsys.readouterr().err
 
 
 def test_get_connection_config_from_args():
@@ -656,12 +673,21 @@ def test_get_tables_list_err(test_input):
         ("col_a,col_b", ["col_a", "col_b"]),
         ("col_a", ["col_a"]),
         ("col a,col b", ["col a", "col b"]),
+        ("col_a, col_b ,  col_c", ["col_a", "col_b", "col_c"]),
     ],
 )
 def test_get_arg_list(test_input, expected):
     """Test get aggregations list of columns."""
     res = cli_tools.get_arg_list(test_input)
     assert res == expected
+
+
+def test_pre_build_configs_exclude_columns_with_spaces():
+    """A space after the comma must not stop a column being excluded."""
+    cols = cli_tools._get_pre_build_configs_cols_from_arg(
+        "col_b, col_c", ["col_a", "col_b", "col_c"], True
+    )
+    assert cols == ["col_a"]
 
 
 @pytest.mark.parametrize(
@@ -1086,6 +1112,19 @@ def test_get_query_from_file(test_input: str):
     assert query == "SELECT * FROM bigquery-public-data.usa_names.usa_1910_2013"
 
 
+def test_get_query_from_file_unreadable(tmp_path, caplog):
+    """An unreadable query file should be logged with its path and reason."""
+    missing_file = str(tmp_path / "missing.sql")
+    with pytest.raises(ValueError):
+        cli_tools.get_query_from_file(missing_file)
+    messages = [
+        record.getMessage() for record in caplog.records if record.levelname == "ERROR"
+    ]
+    assert len(messages) == 1
+    assert missing_file in messages[0]
+    assert "No such file or directory" in messages[0]
+
+
 @pytest.mark.parametrize(
     "test_input,expect_exception",
     [
@@ -1179,6 +1218,54 @@ def test_arg_parser_validate_custom_query_column_help(capsys):
         _ = parser.parse_args(["validate", "custom-query", "column", "--help"])
     captured = capsys.readouterr()
     assert "--grouped-columns" in captured.out
+
+
+def test_configs_run_concurrency():
+    parser = cli_tools.configure_arg_parser()
+    args = ["configs", "run", "--config-dir", "configs"]
+    assert parser.parse_args(args).concurrency == 1
+    assert parser.parse_args(args + ["--concurrency", "3"]).concurrency == 3
+    assert parser.parse_args(args + ["--concurrency", "128"]).concurrency == 128
+
+
+@pytest.mark.parametrize(
+    "default_args,flagged_args",
+    [
+        (
+            ["configs", "run", "--config-dir", "configs"],
+            ["configs", "run", "--config-dir", "configs", "--continue-on-error"],
+        ),
+        (
+            ["validate"] + VALIDATE_COLUMN_ARGS,
+            ["validate", "--continue-on-error"] + VALIDATE_COLUMN_ARGS,
+        ),
+    ],
+)
+def test_continue_on_error_flag(default_args, flagged_args):
+    """--continue-on-error is off by default and can be enabled for validate and configs run."""
+    parser = cli_tools.configure_arg_parser()
+    assert parser.parse_args(default_args).continue_on_error is False
+    assert parser.parse_args(flagged_args).continue_on_error is True
+
+
+@pytest.mark.parametrize("concurrency", ["0", "-1", "many"])
+def test_configs_run_invalid_concurrency(concurrency):
+    parser = cli_tools.configure_arg_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(
+            ["configs", "run", "--config-dir", "configs", "--concurrency", concurrency]
+        )
+
+
+@pytest.mark.parametrize("concurrency", ["129", "640"])
+def test_configs_run_concurrency_over_limit(concurrency, capsys):
+    parser = cli_tools.configure_arg_parser()
+    with pytest.raises(SystemExit) as exc_info:
+        parser.parse_args(
+            ["configs", "run", "--config-dir", "configs", "--concurrency", concurrency]
+        )
+    assert exc_info.value.code == 2
+    assert "concurrency must be between 1 and 128" in capsys.readouterr().err
 
 
 def test_arg_parser_generate_table_partitions_help(capsys):
@@ -1441,3 +1528,30 @@ def test_get_pre_build_configs_lazy_base_columns(
         mock_query_schema.assert_called_once_with(
             mock_client, "SELECT id, col1 FROM s.t"
         )
+
+
+def test_print_validations_in_dir(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    (tmp_path / "b.yaml").write_text("")
+    (tmp_path / "a.yaml").write_text("")
+    (tmp_path / "notes.txt").write_text("")
+    cli_tools.print_validations_in_dir(config_dir=str(tmp_path))
+    messages = [record.getMessage() for record in caplog.records]
+    assert "a.yaml" in messages
+    assert "b.yaml" in messages
+    assert "notes.txt" not in messages
+
+
+def test_print_validations_in_dir_no_yaml_files(tmp_path):
+    """configs list must not report success when there is nothing to list (issue 1597)."""
+    (tmp_path / "notes.txt").write_text("")
+    with pytest.raises(ValueError, match="No validation YAML files found"):
+        cli_tools.print_validations_in_dir(config_dir=str(tmp_path))
+
+
+@mock.patch("data_validation.gcs_helper.list_gcs_directory", return_value=[])
+def test_print_validations_in_dir_empty_gcs_prefix(mock_list_gcs):
+    """A misspelt GCS prefix matches no objects, which must be reported as an error."""
+    with pytest.raises(ValueError, match="No validation YAML files found"):
+        cli_tools.print_validations_in_dir(config_dir="gs://my-bucket/typo-dir")
+    mock_list_gcs.assert_called_once_with("gs://my-bucket/typo-dir/")

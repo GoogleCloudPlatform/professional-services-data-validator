@@ -76,6 +76,8 @@ def _construct_yaml_tuple(loader, node):
 
 yaml.SafeLoader.add_constructor("tag:yaml.org,2002:python/tuple", _construct_yaml_tuple)
 
+MAX_CONFIG_CONCURRENCY = 128
+
 
 CONNECTION_SOURCE_FIELDS = {
     consts.SOURCE_TYPE_BIGQUERY: [
@@ -236,6 +238,11 @@ VALIDATE_COLUMN_HELP_TEXT = "Run a column validation"
 VALIDATE_ROW_HELP_TEXT = "Run a row validation"
 VALIDATE_SCHEMA_HELP_TEXT = "Run a schema validation"
 VALIDATE_CUSTOM_QUERY_HELP_TEXT = "Run a custom query validation"
+CONTINUE_ON_ERROR_HELP_TEXT = (
+    "When running multiple validations, log any validation that raises an exception "
+    "and continue with the rest instead of stopping. An error listing the failed "
+    "validations is raised once all of them have been attempted."
+)
 
 
 class deprecate_action(argparse.Action):
@@ -500,6 +507,11 @@ def _configure_validation_config_parser(subparsers):
         help="Prints source and target SQL to stdout in lieu of performing a validation.",
     )
     run_parser.add_argument(
+        "--continue-on-error",
+        action="store_true",
+        help=CONTINUE_ON_ERROR_HELP_TEXT,
+    )
+    run_parser.add_argument(
         "--config-file",
         "-c",
         help="YAML Config File path to be used for building or running validations.",
@@ -514,6 +526,12 @@ def _configure_validation_config_parser(subparsers):
         "-kc",
         action="store_true",
         help="Use with --config-dir when running DVT as an indexed Kubernetes Job or Cloud Run Job. Each task runs the single YAML file matching its index (JOB_COMPLETION_INDEX or CLOUD_RUN_TASK_INDEX) in the sorted list of files in the directory.",
+    )
+    run_parser.add_argument(
+        "--concurrency",
+        type=_check_config_concurrency,
+        default=1,
+        help=f"Maximum YAML config files to validate in parallel with --config-dir (1-{MAX_CONFIG_CONCURRENCY}; default: 1). Values greater than 1 cannot be used with --kube-completions.",
     )
 
     get_parser = configs_subparsers.add_parser(
@@ -572,6 +590,12 @@ def _configure_connection_parser(subparsers):
         default="yaml",
         help="Output format for the configuration (default: yaml)",
     )
+    test_parser = connect_subparsers.add_parser(
+        "test", help="Test that an existing connection is working"
+    )
+    test_parser.add_argument(
+        "--connection-name", "-c", required=True, help="Name of connection to test"
+    )
 
 
 def _configure_database_specific_parsers(parser):
@@ -609,6 +633,11 @@ def _configure_validate_parser(subparsers):
         "-dr",
         action="store_true",
         help="Prints source and target SQL to stdout in lieu of performing a validation.",
+    )
+    validate_parser.add_argument(
+        "--continue-on-error",
+        action="store_true",
+        help=CONTINUE_ON_ERROR_HELP_TEXT,
     )
 
     validate_subparsers = validate_parser.add_subparsers(dest="validate_cmd")
@@ -1173,6 +1202,15 @@ def _check_gt_one(value: int) -> int:
     return _check_positive(value, lower_bound=2)
 
 
+def _check_config_concurrency(value: int) -> int:
+    concurrency = _check_positive(value)
+    if concurrency > MAX_CONFIG_CONCURRENCY:
+        raise argparse.ArgumentTypeError(
+            f"concurrency must be between 1 and {MAX_CONFIG_CONCURRENCY}: {value}"
+        )
+    return concurrency
+
+
 def check_no_yaml_files(partition_num: int, parts_per_file: int):
     """Check that number of yaml files generated is less than 10,001
     Will be invoked after all the arguments are processed."""
@@ -1324,8 +1362,24 @@ def list_validations(config_dir="./"):
     return [file_name for file_name in files if file_name.endswith(".yaml")]
 
 
+def list_validation_files(config_dir: str) -> list:
+    """Return the sorted validation YAML file names found in config_dir.
+
+    An empty directory is treated as an error rather than as zero work to do. This
+    matters most for Cloud Storage, where a misspelt prefix such as
+    gs://my-bucket/typo-dir/ is not an error in itself, it simply matches no objects.
+    Without this check DVT would report a successful run having validated nothing.
+    """
+    config_file_names = sorted(list_validations(config_dir=config_dir))
+    if not config_file_names:
+        raise ValueError(
+            f"No validation YAML files found in config directory: {config_dir}"
+        )
+    return config_file_names
+
+
 def print_validations_in_dir(config_dir="./"):
-    validations = list_validations(config_dir=config_dir)
+    validations = list_validation_files(config_dir)
     logging.info("Validation YAMLs found:")
     for validation_name in validations:
         logging.info(validation_name)
@@ -1437,7 +1491,9 @@ def get_arg_list(arg_value, default_value=None):
     if not arg_value:
         return default_value
 
-    return _read_json_value(arg_value) or arg_value.split(",")
+    # Trim each item so "col_a, col_b" is the same as "col_a,col_b". Column names
+    # with surrounding spaces are not something we need to support.
+    return _read_json_value(arg_value) or [_.strip() for _ in arg_value.split(",")]
 
 
 def _read_json_value(arg_value: str) -> list:
@@ -1531,8 +1587,8 @@ def get_query_from_file(filename):
     try:
         query = gcs_helper.read_file(filename, download_as_text=True)
         query = query.rstrip(";\n")
-    except IOError:
-        logging.error("Cannot read query file: ", filename)
+    except IOError as e:
+        logging.error(f"Cannot read query file {filename}: {e}")
 
     if not query or query.isspace():
         raise ValueError(

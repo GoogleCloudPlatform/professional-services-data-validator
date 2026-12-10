@@ -53,7 +53,7 @@ SQL_SERVER_PORT = os.getenv("SQL_SERVER_PORT", "1433")
 SQL_SERVER_USER = os.getenv("SQL_SERVER_USER", "sqlserver")
 SQL_SERVER_PASSWORD = os.getenv("SQL_SERVER_PASSWORD")
 SQL_SERVER_DATABASE = os.getenv("SQL_SERVER_DATABASE", "guestbook")
-SQL_SERVER_CONFIG_JSON = os.getenv("SQL_SERVER_CONFIG_JSON")
+SQL_SERVER_QUERY = os.getenv("SQL_SERVER_QUERY")
 PROJECT_ID = os.getenv("PROJECT_ID")
 CONN = {
     consts.SOURCE_TYPE: consts.SOURCE_TYPE_MSSQL,
@@ -63,8 +63,8 @@ CONN = {
     "port": int(SQL_SERVER_PORT),
     "database": SQL_SERVER_DATABASE,
 }
-if SQL_SERVER_CONFIG_JSON:
-    CONN["query"] = SQL_SERVER_CONFIG_JSON
+if SQL_SERVER_QUERY:
+    CONN["query"] = SQL_SERVER_QUERY
 
 EXPECTED_DATETIME_ID_PARTITION_FILTER = [
     [
@@ -795,11 +795,16 @@ def test_row_validation_large_decimals_to_bigquery():
     See https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/956
     This is testing large decimals for the primary key join column plus the hash columns.
     """
-    row_validation_test(
+    df = row_validation_test(
         tables="pso_data_validator.dvt_large_decimals",
         tc="bq-conn",
         hash="id,col_data,col_dec_18,col_dec_38,col_dec_38_9,col_dec_38_30",
+        filter_status=None,
+        use_random_row=True,
+        random_row_batch_size=3,
     )
+    assert len(df) == 3
+    assert (df["validation_status"] == consts.VALIDATION_STATUS_SUCCESS).all()
 
 
 @mock.patch(
@@ -1230,8 +1235,8 @@ def test_connections_add(caplog, tmp_path, monkeypatch):
         [
             "--query",
             (
-                SQL_SERVER_CONFIG_JSON
-                if SQL_SERVER_CONFIG_JSON
+                SQL_SERVER_QUERY
+                if SQL_SERVER_QUERY
                 else '{"TrustServerCertificate": "yes"}'
             ),
         ]
@@ -1259,8 +1264,8 @@ def test_connections_add_fail(caplog, tmp_path, monkeypatch):
         [
             "--query",
             (
-                SQL_SERVER_CONFIG_JSON
-                if SQL_SERVER_CONFIG_JSON
+                SQL_SERVER_QUERY
+                if SQL_SERVER_QUERY
                 else '{"TrustServerCertificate": "yes"}'
             ),
         ]

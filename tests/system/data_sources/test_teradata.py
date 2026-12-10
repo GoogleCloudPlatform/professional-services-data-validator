@@ -44,6 +44,7 @@ from tests.system.data_sources.test_bigquery import BQ_CONN
 TERADATA_USER = os.getenv("TERADATA_USER", "udf")
 TERADATA_PASSWORD = os.getenv("TERADATA_PASSWORD")
 TERADATA_HOST = os.getenv("TERADATA_HOST")
+TERADATA_PORT = os.getenv("TERADATA_PORT", "1025")
 PROJECT_ID = os.getenv("PROJECT_ID")
 
 CONN = {
@@ -51,7 +52,7 @@ CONN = {
     "host": TERADATA_HOST,
     "user_name": TERADATA_USER,
     "password": TERADATA_PASSWORD,
-    "port": 1025,
+    "port": int(TERADATA_PORT),
 }
 
 
@@ -602,10 +603,15 @@ def test_row_validation_large_decimals_to_bigquery():
     See https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/956
     This is testing large decimals for the primary key join column plus the hash columns.
     """
-    row_validation_test(
+    df = row_validation_test(
         tables="udf.dvt_large_decimals=pso_data_validator.dvt_large_decimals",
         hash="id,col_data,col_dec_18,col_dec_38,col_dec_38_9,col_dec_38_30",
+        filter_status=None,
+        use_random_row=True,
+        random_row_batch_size=3,
     )
+    assert len(df) == 3
+    assert (df["validation_status"] == consts.VALIDATION_STATUS_SUCCESS).all()
 
 
 @mock.patch(
@@ -1153,7 +1159,7 @@ def test_connections_add(caplog, tmp_path, monkeypatch):
         "--password",
         TERADATA_PASSWORD,
         "--port",
-        "1025",
+        TERADATA_PORT,
         # connect_timeout is a harmless setting we can use to exercise --json-params.
         "--json-params",
         '{ "connect_timeout": "1000" }',

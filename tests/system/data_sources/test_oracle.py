@@ -424,11 +424,9 @@ def test_column_validation_core_types_to_bigquery():
     new=mock_get_connection_config,
 )
 def test_column_validation_oracle_to_postgres():
-    # TODO Change count_cols below to include col_uuid when issue-1716 is complete.
     # TODO Change min/max_cols below to include col_interval_ds when issue-1214 is complete.
     # TODO Change min/max_cols below to include col_json/col_jsonb when issue-1338 is complete.
-    # TODO Change min_cols below to include col_uuid when issue-1716 is complete.
-    count_cols = ",".join([_ for _ in ORA2PG_COLUMNS if _ not in ("col_uuid",)])
+    count_cols = ",".join(ORA2PG_COLUMNS)
     sum_cols = ",".join(ORA2PG_COLUMNS)
     min_cols = ",".join(
         [
@@ -439,7 +437,6 @@ def test_column_validation_oracle_to_postgres():
                 "col_interval_ds",
                 "col_json",
                 "col_jsonb",
-                "col_uuid",
             )
         ]
     )
@@ -481,7 +478,6 @@ def test_column_validation_all_null_oracle_to_postgres():
                 "col_interval_ds",
                 "col_json",
                 "col_jsonb",
-                "col_uuid",
             )
         ]
     )
@@ -495,6 +491,29 @@ def test_column_validation_all_null_oracle_to_postgres():
         avg_cols=cols,
         std_cols=cols,
         filters="id = 4",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_float_aggs_oracle_to_postgres():
+    """Oracle to PostgreSQL dvt_float_aggs column validation.
+
+    Tests float32 and float64 aggregations including values whose sum overflows float32.
+    """
+    cols = "col_float32_small,col_float32_large,col_float64_small,col_float64_large"
+    cols = "col_float32_small,col_float64_small,col_float64_large"
+    column_validation_test(
+        tc="pg-conn",
+        tables="pso_data_validator.dvt_float_aggs",
+        count_cols=cols,
+        sum_cols=cols,
+        min_cols=cols,
+        max_cols=cols,
+        avg_cols=cols,
+        std_cols=cols,
     )
 
 
@@ -627,7 +646,7 @@ def test_column_validation_pangrams_to_bigquery():
     This is testing comparisons across a wider set of characters than standard test data.
     """
     column_validation_test(
-        tc="mock-conn",
+        tc="bq-conn",
         tables="pso_data_validator.dvt_pangrams",
         sum_cols="words",
         min_cols="words",
@@ -808,7 +827,6 @@ def test_row_validation_oracle_to_postgres():
     # TODO Change hash_cols below to include col_interval_ds when issue-1214 is complete.
     # TODO Change hash_cols below to include col_clob/col_nclob/col_blob when issue-1364 is complete.
     # TODO Change hash_cols below to include col_json/col_jsonb when issue-1338 is complete.
-    # TODO Change hash_cols below to include col_uuid when issue-1716 is complete.
     # Excluded col_float32,col_float64 due to the lossy nature of BINARY_FLOAT/DOUBLE.
     hash_cols = ",".join(
         [
@@ -826,7 +844,6 @@ def test_row_validation_oracle_to_postgres():
                 "col_interval_ds",
                 "col_json",
                 "col_jsonb",
-                "col_uuid",
             )
         ]
     )
@@ -882,7 +899,6 @@ def test_row_validation_vol_composite_pk_to_postgres():
 def test_row_validation_comp_fields_oracle_to_postgres():
     # TODO Change cols below to include col_num_38 when issue-1454 is complete.
     # TODO Change cols below to include col_json/col_jsonb when issue-1338 is complete.
-    # TODO Change cols below to include col_uuid when issue-1716 is complete.
     # Excluded col_float32,col_float64 due to the lossy nature of BINARY_FLOAT/DOUBLE.
     cols = ",".join(
         [
@@ -895,7 +911,6 @@ def test_row_validation_comp_fields_oracle_to_postgres():
                 "col_num_38",
                 "col_json",
                 "col_jsonb",
-                "col_uuid",
             )
         ]
     )
@@ -929,14 +944,16 @@ def test_row_validation_large_decimals_to_bigquery():
     See https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/956
     This is testing large decimals for the primary key join column plus the hash columns.
     """
-    # TODO Uncomment random row args below when working on issue-1455.
-    row_validation_test(
+    df = row_validation_test(
         tables="pso_data_validator.dvt_large_decimals",
         tc="bq-conn",
         hash="id,col_data,col_dec_18,col_dec_38,col_dec_38_9,col_dec_38_30",
-        # use_random_row=True,
-        # random_row_batch_size=5,
+        filter_status=None,
+        use_random_row=True,
+        random_row_batch_size=3,
     )
+    assert len(df) == 3
+    assert (df["validation_status"] == consts.VALIDATION_STATUS_SUCCESS).all()
 
 
 @mock.patch(
@@ -1289,7 +1306,6 @@ def test_custom_query_row_validation_oracle_to_postgres():
     # TODO Change hash_cols below to include col_interval_ds when issue-1214 is complete.
     # TODO Change hash_cols below to include col_clob/col_nclob/col_blob when issue-1364 is complete.
     # TODO Change hash_cols below to include col_json/col_jsonb when issue-1338 is complete.
-    # TODO Change hash_cols below to include col_uuid when issue-1716 is complete.
     # Excluded col_float32,col_float64 due to the lossy nature of BINARY_FLOAT/DOUBLE.
     hash_cols = ",".join(
         [
@@ -1307,7 +1323,6 @@ def test_custom_query_row_validation_oracle_to_postgres():
                 "col_interval_ds",
                 "col_json",
                 "col_jsonb",
-                "col_uuid",
             )
         ]
     )

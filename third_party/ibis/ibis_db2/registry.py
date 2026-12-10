@@ -37,6 +37,10 @@ from ibis.backends.base.sql.alchemy.registry import variance_reduction
 from ibm_db_sa import DOUBLE
 
 from third_party.ibis.ibis_addon.api import ibis_integer_string_length
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    is_finite_decimal_literal,
+)
 
 operation_registry = sqlalchemy_operation_registry.copy()
 operation_registry.update(sqlalchemy_window_functions_registry)
@@ -306,15 +310,23 @@ def _reduce_tokens(tokens, arg, allow_query_params=True):
                     ),
                 )
             elif token == "%e":
-                # pad with spaces instead of zeros
-                value = sa.func.replace(
-                    sa.func.to_char(arg, literal_arg("DD")), "0", " "
+                # Day of the month padded with a space instead of a zero. Only the
+                # leading zero is removed so that 10, 20 and 30 are left intact.
+                value = sa.func.lpad(
+                    sa.func.ltrim(
+                        sa.func.to_char(arg, literal_arg("DD")), literal_arg("0")
+                    ),
+                    sa.literal_column("2"),
+                    literal_arg(" "),
                 )
 
-            reduced += [
-                sa.func.to_char(arg, literal_arg("".join(curtokens))),
-                sa.cast(value, sa.TEXT),
-            ]
+            # Only format the preceding tokens if there are any. Db2 caches the
+            # plan for to_char(x, ?) with an empty format string bound to the
+            # parameter and then returns an empty string for any subsequent
+            # format string bound to the same statement text.
+            if curtokens:
+                reduced.append(sa.func.to_char(arg, literal_arg("".join(curtokens))))
+            reduced.append(sa.cast(value, sa.TEXT))
 
             # empty current token list in case there are more tokens
             del curtokens[:]
@@ -476,10 +488,15 @@ def _literal(t, op):
     dtype = op.dtype
     value = op.value
 
+    if value is None:
+        return sa.null()
+
     if dtype.is_interval():
         return sa.literal_column(f"INTERVAL '{value} {dtype.resolution}'")
     elif isinstance(dtype, dt.Set):
         return list(map(sa.literal, value))
+    elif is_finite_decimal_literal(op):
+        return sa.literal_column(format_decimal_literal(value))
     else:
         return sa.literal(value)
 

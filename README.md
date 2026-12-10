@@ -537,6 +537,32 @@ For example, this flag can be used as follows:
     "target_query": "SELECT `hash__all`, `station_id`\nFROM ..."
 }
 ```
+
+#### Continue on Error
+
+By default, when a `validate` command covers multiple tables (for example, `-tbls` with a list of tables or the
+output of `find-tables`), the first validation that raises an execution exception stops the run and the remaining
+tables are not validated. The `--continue-on-error` flag logs the exception and continues with the next table. After
+all tables have been attempted, DVT raises a single exception listing the validations that failed, so the command
+still exits non-zero. The same flag is available on `configs run`, where it applies to the validations within each
+YAML file.
+
+On `validate`, `--continue-on-error` must be passed before the validation type (`column`, `row`, `schema`, or
+`custom-query`), for example:
+
+```shell
+data-validation validate --continue-on-error column \
+  -sc my_ora_conn \
+  -tc my_pg_conn \
+  -tbls="$(data-validation find-tables -sc=my_ora_conn -tc=my_pg_conn --allowed-schemas my_schema)" \
+  --count="*"
+```
+
+Notes:
+* `--continue-on-error` applies only while executing validations (after validation configurations have been built
+  for all tables). The flag has no effect when generating runtime configuration or config files.
+* A reported validation status of `fail` is not an exception, so it never stops a run with or without this flag.
+
 #### Random Row Validation
 Data Validation Tool supports validating a subset of random rows across two tables. We recommend that this feature be used for fewer than 10,000 rows with a single primary key and fewer than 1,000 rows with composite primary keys. Please review the [Random Row Validation](docs/random_row_validation.md) page for more details.
 
@@ -567,8 +593,12 @@ data-validation
   [--config-file or -c CONFIG_FILE]
                         Path to YAML config file to run. Supports local and GCS paths.
   [--config-dir or -cdir CONFIG_DIR]
-                        Directory path containing YAML configs to be run sequentially. Supports local and GCS paths.
+                        Directory path containing YAML configs to run. Supports local and GCS paths.
+  [--concurrency N]     Maximum YAML files to run concurrently with --config-dir (1-128). Defaults to 1 (serial).
+                        Values greater than 1 cannot be used with --kube-completions or without --config-dir.
   [--dry-run or -dr]    If this flag is present, prints the source and target SQL generated in lieu of running the validation.
+  [--continue-on-error] If a validation in a YAML file raises an exception, log it and continue with the
+                        remaining validations in that file. See *Continue on Error* section
   [--kube-completions or -kc]
                         Use with --config-dir to indicate usage in Kubernetes or Cloud Run indexed job mode.
                         See *Scaling DVT* section
@@ -590,6 +620,34 @@ View the complete YAML file for a Grouped Column validation on the
 
 
 ### Scaling DVT
+
+To run an existing directory of YAML configs concurrently in one local DVT process:
+
+```shell
+data-validation configs run --config-dir ./configs --concurrency 4
+```
+
+The default is serial execution in sorted file-name order. With `--concurrency N`
+(1 to 128),
+up to N files run in a rolling thread pool; validations within each file remain
+serial. All files are attempted even if one fails to load or execute, and the
+command raises a validation exception after the files have finished if any raised an exception.
+A reported validation status of `fail` is not itself an execution exception.
+
+Complete text reports and dry-run SQL blocks are printed without interleaving
+with each other, but their order is not guaranteed. Logs from different files
+can be interleaved; validation-start logs include the run ID and config file.
+Concurrent CSV/JSON reports retain the existing per-validation format, rather
+than becoming a single combined CSV or JSON document.
+
+Choose the worker count based on database query, connection limits and local memory
+and CPU. Source and target queries can already run concurrently within a validation,
+and large row validations can consume substantial memory and CPU resources.
+This option controls files, not the total number of connections or queries.
+Values greater than 1 require `--config-dir` and cannot be combined with
+`--kube-completions`; indexed Kubernetes and Cloud Run jobs still select one
+file per task. See [Config Directory Concurrency](docs/internal/design_docs/config_management.md#config-directory-concurrency)
+for more details.
 
 You can scale DVT for large validations by running the tool in a distributed manner. To optimize the validation speed for large tables, you can use GKE Jobs ([Google Kubernetes Jobs](https://cloud.google.com/kubernetes-engine/docs/how-to/deploying-workloads-overview#batch_jobs)) or [Cloud Run Jobs](https://cloud.google.com/run/docs/create-jobs). If you are not familiar with Kubernetes or Cloud Run Jobs, see [Scaling DVT with Distributed Jobs](docs/internal/distributed_jobs.md) for a detailed overview.
 

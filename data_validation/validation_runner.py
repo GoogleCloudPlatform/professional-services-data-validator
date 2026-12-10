@@ -15,7 +15,7 @@
 import json
 import logging
 
-from data_validation import clients, exceptions, util
+from data_validation import clients, consts, exceptions, util
 from data_validation.config_manager import ConfigManager
 from data_validation.data_validation import DataValidation
 
@@ -53,9 +53,15 @@ def run_validation(config_manager: ConfigManager, dry_run=False, verbose=False):
             cached_source_client=source_client,
             cached_target_client=target_client,
         ) as validator:
+            logging.info(
+                "Run id %s started for table %s (config file: %s)",
+                validator.run_metadata.run_id,
+                config_manager.full_source_table,
+                config_manager.config.get(consts.CONFIG_FILE),
+            )
 
             if dry_run:
-                print(
+                util.print_output(
                     json.dumps(
                         {
                             "source_query": util.ibis_table_to_sql(
@@ -83,8 +89,30 @@ def run_validation(config_manager: ConfigManager, dry_run=False, verbose=False):
 def run_validations(args, config_managers):
     """Run and manage a series of validations.
 
+    By default the first validation that raises an exception stops the run. When
+    args.continue_on_error is set, each failure is logged and the remaining validations
+    still run. A single exception naming the failed validations is raised at the end.
+
     Args:
+        args (Namespace): User specified arguments.
         config_managers (list[ConfigManager]): List of config manager instances.
     """
-    for config_manager in config_managers:
-        run_validation(config_manager, dry_run=args.dry_run, verbose=args.verbose)
+    continue_on_error = getattr(args, "continue_on_error", False)
+    failed_validations = []
+    for index, config_manager in enumerate(config_managers, start=1):
+        try:
+            run_validation(config_manager, dry_run=args.dry_run, verbose=args.verbose)
+        except Exception as e:
+            if not continue_on_error:
+                raise
+            logging.error(
+                "%s Continuing with the next validation.", str(e), exc_info=True
+            )
+            failed_validations.append(
+                config_manager.full_source_table or f"validation {index}"
+            )
+    if failed_validations:
+        raise exceptions.ValidationException(
+            f"{len(failed_validations)} of {len(config_managers)} validations failed: "
+            + ", ".join(failed_validations)
+        )

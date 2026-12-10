@@ -18,7 +18,7 @@ import setuptools
 
 name = "google-pso-data-validator"
 description = "A package to enable easy data validation"
-version = "8.10.1"
+version = "8.11.0"
 release_status = "Development Status :: 4 - Beta"
 
 with open("README.md", "r") as fh:
@@ -31,7 +31,7 @@ dependencies = [
     "google-cloud-bigquery>=3.25.0",
     "google-cloud-bigquery-storage>=2.26.0",
     "google-cloud-secret-manager>=2.20.2",
-    "google-cloud-spanner>=3.49.1",
+    "google-cloud-spanner>=3.62.0",  # TypeCode.UUID and UUID value decoding (issue-1881)
     "google-cloud-storage>=2.18.2",
     "ibis-framework==7.1.0",
     "impyla>=0.19.0",
@@ -51,7 +51,7 @@ extras_require = {
     "apache-airflow": "1.10.11",
     "pyspark": "3.0.0",
     "develop": [
-        "black==26.5.1",
+        "black==26.10.1",
         "flake8",
         "freezegun",
         "pyfakefs",
