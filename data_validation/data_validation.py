@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import datetime
 import json
 import logging
 import warnings
@@ -445,7 +446,7 @@ class DataValidation(object):
             target_tbl = futures[1].result()
 
         try:
-            result_df = util.timed_call(
+            result_table = util.timed_call(
                 "Generate report",
                 combiner.generate_report,
                 self.run_metadata,
@@ -464,6 +465,37 @@ class DataValidation(object):
                 logging.error(target_tbl.schema)
                 logging.error(target_tbl)
             raise e
+
+        self.run_metadata.end_time = datetime.datetime.now(datetime.timezone.utc)
+        combiner.get_summary(self.run_metadata, result_table, source_tbl, target_tbl)
+
+        result_df = result_table.to_pandas(
+            timestamp_as_object=False, coerce_temporal_nanoseconds=True
+        )
+
+        num_rows = len(result_df)
+        result_df[consts.CONFIG_RUN_ID] = pandas.Series(
+            [self.run_metadata.run_id] * num_rows,
+            index=result_df.index,
+            dtype="object",
+        )
+        result_df[consts.CONFIG_LABELS] = pandas.Series(
+            [self.run_metadata.labels for _ in range(num_rows)],
+            index=result_df.index,
+            dtype="object",
+        )
+        result_df[consts.CONFIG_START_TIME] = pandas.Series(
+            pandas.to_datetime(
+                [self.run_metadata.start_time] * num_rows, utc=True
+            ).astype("datetime64[ns, UTC]"),
+            index=result_df.index,
+        )
+        result_df[consts.CONFIG_END_TIME] = pandas.Series(
+            pandas.to_datetime(
+                [self.run_metadata.end_time] * num_rows, utc=True
+            ).astype("datetime64[ns, UTC]"),
+            index=result_df.index,
+        )
 
         return result_df
 

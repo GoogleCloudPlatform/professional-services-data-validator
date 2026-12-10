@@ -15,48 +15,140 @@ import datetime
 import decimal
 import json
 import logging
+import math
 
-import pandas
-import pandas.testing
 import pyarrow
 import pytest
 
-from freezegun import freeze_time
 from data_validation import metadata, consts
-
-# Ensure Pandas is patched as it would be in a true DVT execution.
-import third_party.ibis.ibis_addon.operations  # noqa: F401
 
 _NAN = float("nan")
 
+_REPORT_SCHEMA = pyarrow.schema(
+    [
+        (consts.VALIDATION_NAME, pyarrow.string()),
+        (consts.VALIDATION_TYPE, pyarrow.string()),
+        (consts.AGGREGATION_TYPE, pyarrow.string()),
+        (consts.SOURCE_TABLE_NAME, pyarrow.string()),
+        (consts.SOURCE_COLUMN_NAME, pyarrow.string()),
+        (consts.SOURCE_AGG_VALUE, pyarrow.string()),
+        (consts.TARGET_TABLE_NAME, pyarrow.string()),
+        (consts.TARGET_COLUMN_NAME, pyarrow.string()),
+        (consts.TARGET_AGG_VALUE, pyarrow.string()),
+        (consts.GROUP_BY_COLUMNS, pyarrow.string()),
+        (consts.CONFIG_PRIMARY_KEYS, pyarrow.string()),
+        (consts.NUM_RANDOM_ROWS, pyarrow.int64()),
+        (consts.VALIDATION_DIFFERENCE, pyarrow.float64()),
+        (consts.VALIDATION_PCT_DIFFERENCE, pyarrow.float64()),
+        (consts.VALIDATION_PCT_THRESHOLD, pyarrow.float64()),
+        (consts.VALIDATION_STATUS, pyarrow.string()),
+    ]
+)
 
-def _assert_frame_equal(report, expected):
-    with pandas.option_context("future.no_silent_downcasting", True):
-        report_filled = report.fillna(value=_NAN)
-        expected_filled = expected.fillna(value=_NAN)
-    pandas.testing.assert_frame_equal(report_filled, expected_filled)
+
+def _expected_report_table(data: dict) -> pyarrow.Table:
+    arrays = {
+        field.name: pyarrow.array(data[field.name], type=field.type, from_pandas=False)
+        for field in _REPORT_SCHEMA
+    }
+    return pyarrow.table(arrays, schema=_REPORT_SCHEMA)
 
 
-EXAMPLE_RUN_METADATA = metadata.RunMetadata(
-    validations={
-        "count": metadata.ValidationMetadata(
-            source_table_name="test_source",
-            source_table_schema="bq-public.source_dataset",
-            source_column_name="timecol",
-            target_table_name="test_target",
-            target_table_schema="bq-public.target_dataset",
-            target_column_name="timecol",
-            validation_type="Column",
-            aggregation_type="count",
-            primary_keys=[],
-            num_random_rows=None,
-            threshold=0.0,
-        ),
-    },
-    start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-    end_time=datetime.datetime(1998, 9, 4, 7, 31, 42),
-    labels=[],
+def _values_equal(actual, expected) -> bool:
+    if isinstance(actual, float) and isinstance(expected, float):
+        if math.isnan(actual) and math.isnan(expected):
+            return True
+        return math.isclose(actual, expected, rel_tol=1e-5, abs_tol=1e-8)
+    return actual == expected
+
+
+def _assert_table_equal(
+    report: pyarrow.Table, expected: pyarrow.Table, join_on_fields=()
+):
+    assert report.column_names == expected.column_names
+    for field_actual, field_expected in zip(report.schema, expected.schema):
+        if not pyarrow.types.is_null(field_actual.type):
+            assert field_actual.type == field_expected.type, (
+                f"Type mismatch for column {field_actual.name}: "
+                f"{field_actual.type} != {field_expected.type}"
+            )
+    sort_cols = [(consts.VALIDATION_NAME, "ascending")]
+    if join_on_fields:
+        sort_cols.append((consts.GROUP_BY_COLUMNS, "ascending"))
+    report_rows = report.sort_by(sort_cols).to_pylist()
+    expected_rows = expected.sort_by(sort_cols).to_pylist()
+    assert len(report_rows) == len(expected_rows)
+    for row_idx, (actual_row, expected_row) in enumerate(
+        zip(report_rows, expected_rows)
+    ):
+        for col in expected.column_names:
+            assert _values_equal(actual_row[col], expected_row[col]), (
+                f"Mismatch at row {row_idx}, col {col}: "
+                f"{actual_row[col]!r} != {expected_row[col]!r}"
+            )
+
+
+def _validation_metadata(
+    source_column_name=None,
+    target_column_name=None,
+    aggregation_type="count",
+    validation_type="Column",
+    source_table_name="test_source",
+    source_table_schema="bq-public.source_dataset",
+    target_table_name="test_target",
+    target_table_schema="bq-public.target_dataset",
+    primary_keys=None,
+    num_random_rows=None,
+    threshold=0.0,
+):
+    return metadata.ValidationMetadata(
+        source_table_name=source_table_name,
+        source_table_schema=source_table_schema,
+        source_column_name=source_column_name,
+        target_table_name=target_table_name,
+        target_table_schema=target_table_schema,
+        target_column_name=target_column_name,
+        validation_type=validation_type,
+        aggregation_type=aggregation_type,
+        primary_keys=primary_keys or [],
+        num_random_rows=num_random_rows,
+        threshold=threshold,
+    )
+
+
+def _column_run_metadata(
+    validation_name,
+    column_name="col",
+    aggregation_type="count",
+    threshold=0.0,
+    source_table_schema="source_dataset",
+    target_table_schema="target_dataset",
     run_id="test-run",
+):
+    return metadata.RunMetadata(
+        validations={
+            validation_name: _validation_metadata(
+                source_column_name=column_name,
+                target_column_name=column_name,
+                aggregation_type=aggregation_type,
+                source_table_schema=source_table_schema,
+                target_table_schema=target_table_schema,
+                threshold=threshold,
+            ),
+        },
+        start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
+        end_time=None,
+        labels=[],
+        run_id=run_id,
+    )
+
+
+EXAMPLE_RUN_METADATA = _column_run_metadata(
+    "count",
+    column_name="timecol",
+    aggregation_type="count",
+    source_table_schema="bq-public.source_dataset",
+    target_table_schema="bq-public.target_dataset",
 )
 
 
@@ -67,7 +159,7 @@ def module_under_test():
     return combiner
 
 
-def pandas_df(cols: int, rows: int):
+def _make_many_columns_table(cols: int, rows: int):
     data = {"count": [1]}
     for i in range(cols):
         col_name = f"count__col{i + 1}"
@@ -108,14 +200,24 @@ def test_generate_report_with_arrow_decimal(module_under_test):
 
     report = module_under_test.generate_report(EXAMPLE_RUN_METADATA, source, target)
 
-    assert report.loc[0, consts.VALIDATION_STATUS] == consts.VALIDATION_STATUS_SUCCESS
+    assert (
+        report[consts.VALIDATION_STATUS][0].as_py() == consts.VALIDATION_STATUS_SUCCESS
+    )
 
 
 @pytest.mark.parametrize(
-    ("source_value", "target_value", "arrow_type", "threshold", "expected_status"),
+    (
+        "aggregation_type",
+        "source_value",
+        "target_value",
+        "arrow_type",
+        "threshold",
+        "expected_status",
+    ),
     [
         # Regression test for issue-1007, values differ beyond float64 precision.
         (
+            "sum",
             decimal.Decimal("4938271605061728382"),
             decimal.Decimal("4938271605061728390"),
             pyarrow.decimal128(38, 9),
@@ -123,6 +225,7 @@ def test_generate_report_with_arrow_decimal(module_under_test):
             consts.VALIDATION_STATUS_FAIL,
         ),
         (
+            "sum",
             4938271605061728382,
             4938271605061728390,
             pyarrow.int64(),
@@ -130,6 +233,7 @@ def test_generate_report_with_arrow_decimal(module_under_test):
             consts.VALIDATION_STATUS_FAIL,
         ),
         (
+            "sum",
             decimal.Decimal("61728394506172839450617283945061728390"),
             decimal.Decimal("61728394506172839450617283945061728391"),
             pyarrow.decimal256(76, 38),
@@ -137,6 +241,7 @@ def test_generate_report_with_arrow_decimal(module_under_test):
             consts.VALIDATION_STATUS_FAIL,
         ),
         (
+            "sum",
             decimal.Decimal("61728394506172839450617283945061728390"),
             decimal.Decimal("61728394506172839450617283945061728390"),
             pyarrow.decimal256(76, 38),
@@ -145,6 +250,7 @@ def test_generate_report_with_arrow_decimal(module_under_test):
         ),
         # A non-zero threshold uses the percentage difference, these values are well within it.
         (
+            "sum",
             decimal.Decimal("4938271605061728382"),
             decimal.Decimal("4938271605061728390"),
             pyarrow.decimal128(38, 9),
@@ -153,6 +259,7 @@ def test_generate_report_with_arrow_decimal(module_under_test):
         ),
         # Difference > float32 max (~3.40e38) must not overflow pct_difference to inf.
         (
+            "sum",
             decimal.Decimal("5" + "0" * 39),
             decimal.Decimal("51" + "0" * 38),
             pyarrow.decimal256(45, 0),
@@ -160,6 +267,7 @@ def test_generate_report_with_arrow_decimal(module_under_test):
             consts.VALIDATION_STATUS_SUCCESS,
         ),
         (
+            "sum",
             1e307,
             1.02e307,
             pyarrow.float64(),
@@ -168,59 +276,16 @@ def test_generate_report_with_arrow_decimal(module_under_test):
         ),
         # Tiny float64 difference (< float32 subnormal min ~1.4e-45) must not underflow to 0.0.
         (
+            "sum",
             1e-46,
             9e-46,
             pyarrow.float64(),
             0.0,
             consts.VALIDATION_STATUS_FAIL,
         ),
-    ],
-)
-def test_generate_report_with_high_precision_aggs(
-    module_under_test,
-    source_value,
-    target_value,
-    arrow_type,
-    threshold,
-    expected_status,
-):
-    run_metadata = metadata.RunMetadata(
-        validations={
-            "sum__col": metadata.ValidationMetadata(
-                source_table_name="test_source",
-                source_table_schema="source_dataset",
-                source_column_name="col",
-                target_table_name="test_target",
-                target_table_schema="target_dataset",
-                target_column_name="col",
-                validation_type="Column",
-                aggregation_type="sum",
-                primary_keys=[],
-                num_random_rows=None,
-                threshold=threshold,
-            ),
-        },
-        start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-        end_time=None,
-        labels=[],
-        run_id="test-run",
-    )
-    source = pyarrow.table({"sum__col": pyarrow.array([source_value], type=arrow_type)})
-    target = pyarrow.table({"sum__col": pyarrow.array([target_value], type=arrow_type)})
-
-    report = module_under_test.generate_report(run_metadata, source, target)
-
-    assert report.loc[0, consts.VALIDATION_STATUS] == expected_status
-    if pyarrow.types.is_integer(arrow_type) or pyarrow.types.is_decimal(arrow_type):
-        assert report.loc[0, consts.SOURCE_AGG_VALUE].startswith(str(source_value))
-        assert report.loc[0, consts.TARGET_AGG_VALUE].startswith(str(target_value))
-
-
-@pytest.mark.parametrize(
-    ("source_value", "target_value", "arrow_type", "threshold", "expected_status"),
-    [
         # Issue 1885 Integers and Decimals are always compared exactly when threshold is < 0.000006
         (
+            "min",
             4938271605061728382,
             4938271605061728390,
             pyarrow.int64(),
@@ -228,6 +293,7 @@ def test_generate_report_with_high_precision_aggs(
             consts.VALIDATION_STATUS_FAIL,
         ),
         (
+            "min",
             4938271605061728382,
             4938271605061728390,
             pyarrow.int64(),
@@ -236,6 +302,7 @@ def test_generate_report_with_high_precision_aggs(
         ),
         # Issue 1885 floats are lossy, demonstrate that here
         (
+            "min",
             10000.01,
             10000.0102,
             pyarrow.float32(),
@@ -243,59 +310,16 @@ def test_generate_report_with_high_precision_aggs(
             consts.VALIDATION_STATUS_SUCCESS,
         ),
         (
+            "min",
             10000.01,
             10000.0103,
             pyarrow.float32(),
             0.0,
             consts.VALIDATION_STATUS_FAIL,
         ),
-    ],
-)
-def test_generate_report_with_numeric_comparison_sensitivity(
-    module_under_test,
-    source_value,
-    target_value,
-    arrow_type,
-    threshold,
-    expected_status,
-):
-    run_metadata = metadata.RunMetadata(
-        validations={
-            "min__col": metadata.ValidationMetadata(
-                source_table_name="test_source",
-                source_table_schema="source_dataset",
-                source_column_name="col",
-                target_table_name="test_target",
-                target_table_schema="target_dataset",
-                target_column_name="col",
-                validation_type="Column",
-                aggregation_type="min",
-                primary_keys=[],
-                num_random_rows=None,
-                threshold=threshold,
-            ),
-        },
-        start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-        end_time=None,
-        labels=[],
-        run_id="test-run",
-    )
-    source = pyarrow.table({"min__col": pyarrow.array([source_value], type=arrow_type)})
-    target = pyarrow.table({"min__col": pyarrow.array([target_value], type=arrow_type)})
-
-    report = module_under_test.generate_report(run_metadata, source, target)
-
-    assert report.loc[0, consts.VALIDATION_STATUS] == expected_status
-    if pyarrow.types.is_integer(arrow_type) or pyarrow.types.is_decimal(arrow_type):
-        assert report.loc[0, consts.SOURCE_AGG_VALUE].startswith(str(source_value))
-        assert report.loc[0, consts.TARGET_AGG_VALUE].startswith(str(target_value))
-
-
-@pytest.mark.parametrize(
-    ("source_value", "target_value", "arrow_type", "threshold", "expected_status"),
-    [
         # Issue 1885 avg always is compared against threshold, i.e. (0.000006)
         (
+            "avg",
             4938271605061728382,
             4938271358148140000,
             pyarrow.int64(),
@@ -303,6 +327,7 @@ def test_generate_report_with_numeric_comparison_sensitivity(
             consts.VALIDATION_STATUS_SUCCESS,
         ),
         (
+            "avg",
             4938271605061728382,
             4938271259382710000,
             pyarrow.int64(),
@@ -311,44 +336,31 @@ def test_generate_report_with_numeric_comparison_sensitivity(
         ),
     ],
 )
-def test_generate_report_with_avg_comparison(
+def test_generate_report_single_column_numeric_aggs(
     module_under_test,
+    aggregation_type,
     source_value,
     target_value,
     arrow_type,
     threshold,
     expected_status,
 ):
-    run_metadata = metadata.RunMetadata(
-        validations={
-            "avg__col": metadata.ValidationMetadata(
-                source_table_name="test_source",
-                source_table_schema="source_dataset",
-                source_column_name="col",
-                target_table_name="test_target",
-                target_table_schema="target_dataset",
-                target_column_name="col",
-                validation_type="Column",
-                aggregation_type="avg",
-                primary_keys=[],
-                num_random_rows=None,
-                threshold=threshold,
-            ),
-        },
-        start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-        end_time=None,
-        labels=[],
-        run_id="test-run",
+    col_name = f"{aggregation_type}__col"
+    run_metadata = _column_run_metadata(
+        col_name,
+        column_name="col",
+        aggregation_type=aggregation_type,
+        threshold=threshold,
     )
-    source = pyarrow.table({"avg__col": pyarrow.array([source_value], type=arrow_type)})
-    target = pyarrow.table({"avg__col": pyarrow.array([target_value], type=arrow_type)})
+    source = pyarrow.table({col_name: pyarrow.array([source_value], type=arrow_type)})
+    target = pyarrow.table({col_name: pyarrow.array([target_value], type=arrow_type)})
 
     report = module_under_test.generate_report(run_metadata, source, target)
 
-    assert report.loc[0, consts.VALIDATION_STATUS] == expected_status
+    assert report[consts.VALIDATION_STATUS][0].as_py() == expected_status
     if pyarrow.types.is_integer(arrow_type) or pyarrow.types.is_decimal(arrow_type):
-        assert report.loc[0, consts.SOURCE_AGG_VALUE].startswith(str(source_value))
-        assert report.loc[0, consts.TARGET_AGG_VALUE].startswith(str(target_value))
+        assert report[consts.SOURCE_AGG_VALUE][0].as_py().startswith(str(source_value))
+        assert report[consts.TARGET_AGG_VALUE][0].as_py().startswith(str(target_value))
 
 
 @pytest.mark.parametrize(
@@ -473,7 +485,7 @@ def test_generate_report_with_mixed_exact_types(
 
     report = module_under_test.generate_report(EXAMPLE_RUN_METADATA, source, target)
 
-    assert report.loc[0, consts.VALIDATION_STATUS] == expected_status
+    assert report[consts.VALIDATION_STATUS][0].as_py() == expected_status
 
 
 def test_generate_report_row_validation_with_mixed_exact_types(module_under_test):
@@ -564,7 +576,7 @@ def test_generate_report_row_validation_with_mixed_exact_types(module_under_test
             row[consts.VALIDATION_NAME],
             json.loads(row[consts.GROUP_BY_COLUMNS])["id"],
         ): row[consts.VALIDATION_STATUS]
-        for _, row in report.iterrows()
+        for row in report.to_pylist()
     }
     assert by_col_and_id[("dec_scale_mix", "1")] == consts.VALIDATION_STATUS_SUCCESS
     assert by_col_and_id[("dec_scale_mix", "2")] == consts.VALIDATION_STATUS_FAIL
@@ -642,7 +654,7 @@ def test_generate_report_row_validation_time_zone_aware_vs_naive(module_under_te
             row[consts.VALIDATION_NAME],
             json.loads(row[consts.GROUP_BY_COLUMNS])["id"],
         ): row[consts.VALIDATION_STATUS]
-        for _, row in report.iterrows()
+        for row in report.to_pylist()
     }
     for col in ("aware_vs_naive", "naive_vs_aware"):
         assert by_col_and_id[(col, "1")] == consts.VALIDATION_STATUS_SUCCESS
@@ -708,7 +720,7 @@ def test_generate_report_row_validation_composite_primary_keys_order(
         is_value_comparison=True,
     )
 
-    assert list(report[consts.CONFIG_PRIMARY_KEYS]) == ["{id, region}"] * 2
+    assert report[consts.CONFIG_PRIMARY_KEYS].to_pylist() == ["{id, region}"] * 2
 
 
 def test_generate_report_row_validation_does_not_round_float_to_decimal(
@@ -736,7 +748,7 @@ def test_generate_report_row_validation_does_not_round_float_to_decimal(
     )
     by_id = {
         json.loads(row[consts.GROUP_BY_COLUMNS])["id"]: row[consts.VALIDATION_STATUS]
-        for _, row in report.iterrows()
+        for row in report.to_pylist()
     }
     assert by_id["1"] == consts.VALIDATION_STATUS_FAIL
     assert by_id["2"] == consts.VALIDATION_STATUS_SUCCESS
@@ -770,7 +782,7 @@ def test_generate_report_keeps_all_bignumeric_digits(
 
     report = module_under_test.generate_report(EXAMPLE_RUN_METADATA, source, target)
 
-    assert report.loc[0, consts.VALIDATION_STATUS] == expected_status
+    assert report[consts.VALIDATION_STATUS][0].as_py() == expected_status
 
 
 @pytest.mark.parametrize("aggregation_type", ["avg", "std"])
@@ -781,30 +793,13 @@ def test_generate_report_with_approximate_decimal_aggs(
 
     e.g. Oracle returns STDDEV as decimal256(40, 40), BigQuery as decimal128(38, 9).
     """
-    run_metadata = metadata.RunMetadata(
-        validations={
-            f"{aggregation_type}__col": metadata.ValidationMetadata(
-                source_table_name="test_source",
-                source_table_schema="source_dataset",
-                source_column_name="col",
-                target_table_name="test_target",
-                target_table_schema="target_dataset",
-                target_column_name="col",
-                validation_type="Column",
-                aggregation_type=aggregation_type,
-                primary_keys=[],
-                num_random_rows=None,
-                threshold=0.0,
-            ),
-        },
-        start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-        end_time=None,
-        labels=[],
-        run_id="test-run",
+    col_name = f"{aggregation_type}__col"
+    run_metadata = _column_run_metadata(
+        col_name, column_name="col", aggregation_type=aggregation_type
     )
     source = pyarrow.table(
         {
-            f"{aggregation_type}__col": pyarrow.array(
+            col_name: pyarrow.array(
                 [decimal.Decimal("0.0953939200141694564915262158602322654025")],
                 type=pyarrow.decimal256(40, 40),
             )
@@ -812,38 +807,20 @@ def test_generate_report_with_approximate_decimal_aggs(
     )
     target = pyarrow.table(
         {
-            f"{aggregation_type}__col": pyarrow.array(
+            col_name: pyarrow.array(
                 [decimal.Decimal("0.095393920")], type=pyarrow.decimal128(38, 9)
             )
         }
     )
 
     report = module_under_test.generate_report(run_metadata, source, target)
-    assert report.loc[0, consts.VALIDATION_STATUS] == consts.VALIDATION_STATUS_SUCCESS
+    assert (
+        report[consts.VALIDATION_STATUS][0].as_py() == consts.VALIDATION_STATUS_SUCCESS
+    )
 
 
 def _grouped_count_run_metadata():
-    return metadata.RunMetadata(
-        validations={
-            "count": metadata.ValidationMetadata(
-                source_table_name="test_source",
-                source_table_schema="source_dataset",
-                source_column_name=None,
-                target_table_name="test_target",
-                target_table_schema="target_dataset",
-                target_column_name=None,
-                validation_type="Column",
-                aggregation_type="count",
-                primary_keys=[],
-                num_random_rows=None,
-                threshold=0.0,
-            ),
-        },
-        start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-        end_time=None,
-        labels=[],
-        run_id="test-run",
-    )
+    return _column_run_metadata("count", column_name=None, aggregation_type="count")
 
 
 @pytest.mark.parametrize(
@@ -949,9 +926,9 @@ def test_generate_report_with_null_group_keys(
             row[consts.TARGET_AGG_VALUE],
             row[consts.VALIDATION_STATUS],
         )
-        for row in report.to_dict(orient="records")
+        for row in report.to_pylist()
     }
-    assert len(report) == len(expected)
+    assert report.num_rows == len(expected)
     for group, (src, tgt, status) in expected.items():
         assert actual[group][2] == status
         if src is None:
@@ -1036,8 +1013,10 @@ def test_generate_report_with_mismatched_key_types(
     report = module_under_test.generate_report(
         _grouped_count_run_metadata(), source, target, join_on_fields=("id",)
     )
-    assert len(report) == 3
-    assert set(report[consts.VALIDATION_STATUS]) == {consts.VALIDATION_STATUS_SUCCESS}
+    assert report.num_rows == 3
+    assert set(report[consts.VALIDATION_STATUS].to_pylist()) == {
+        consts.VALIDATION_STATUS_SUCCESS
+    }
 
 
 @pytest.mark.parametrize("binary_type", [pyarrow.binary(), pyarrow.large_binary()])
@@ -1064,7 +1043,7 @@ def test_generate_report_with_binary_join_keys(module_under_test, binary_type):
             row[consts.TARGET_AGG_VALUE],
             row[consts.VALIDATION_STATUS],
         )
-        for row in report.to_dict(orient="records")
+        for row in report.to_pylist()
     }
     assert actual == {
         '{"id": "aced0005"}': ("5", "5", consts.VALIDATION_STATUS_SUCCESS),
@@ -1140,7 +1119,6 @@ def test_generate_report_ungrouped_with_empty_side_raises(
         module_under_test.generate_report(EXAMPLE_RUN_METADATA, source, target)
 
 
-@pytest.mark.parametrize("labels", [[], [("env", "dev")]])
 @pytest.mark.parametrize(
     ("join_on_fields", "is_value_comparison", "table_schema"),
     [
@@ -1161,50 +1139,36 @@ def test_generate_report_ungrouped_with_empty_side_raises(
     ],
 )
 def test_generate_report_with_both_sides_empty(
-    module_under_test, labels, join_on_fields, is_value_comparison, table_schema
+    module_under_test, join_on_fields, is_value_comparison, table_schema
 ):
-    """When both source and target return 0 rows, generate_report returns an empty 20-col DataFrame."""
+    """When both source and target return 0 rows, generate_report returns an empty 16-col Table."""
     empty_table = table_schema.empty_table()
-    run_metadata = metadata.RunMetadata(
-        validations=EXAMPLE_RUN_METADATA.validations,
-        start_time=datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc),
-        labels=labels,
-        run_id="empty-run",
-    )
     report = module_under_test.generate_report(
-        run_metadata,
+        EXAMPLE_RUN_METADATA,
         empty_table,
         empty_table,
         join_on_fields=join_on_fields,
         is_value_comparison=is_value_comparison,
     )
 
-    assert report.empty
-    assert len(report.columns) == 20
-    assert consts.VALIDATION_STATUS in report.columns
-    assert consts.CONFIG_LABELS in report.columns
-    assert run_metadata.end_time is not None
+    assert report.num_rows == 0
+    assert len(report.column_names) == 16
+    assert consts.VALIDATION_STATUS in report.column_names
 
 
 def test_generate_report_with_no_value_columns(module_under_test):
-    """If only join key columns are present (no value columns), return an empty 20-col DataFrame."""
+    """If only join key columns are present (no value columns), return an empty 16-col Table."""
     pk_only = pyarrow.table({"id": [1, 2]})
-    run_metadata = metadata.RunMetadata(
-        validations={},
-        start_time=datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc),
-        labels=[("env", "dev")],
-        run_id="pk-only-run",
-    )
     report = module_under_test.generate_report(
-        run_metadata,
+        EXAMPLE_RUN_METADATA,
         pk_only,
         pk_only,
         join_on_fields=["id"],
         is_value_comparison=True,
     )
 
-    assert report.empty
-    assert len(report.columns) == 20
+    assert report.num_rows == 0
+    assert len(report.column_names) == 16
 
 
 @pytest.mark.parametrize(
@@ -1375,7 +1339,10 @@ def test_missing_row_with_null_or_nan_value_fails(
     )
 
     actual_by_key = dict(
-        zip(report[consts.GROUP_BY_COLUMNS], report[consts.VALIDATION_STATUS])
+        zip(
+            report[consts.GROUP_BY_COLUMNS].to_pylist(),
+            report[consts.VALIDATION_STATUS].to_pylist(),
+        )
     )
     assert actual_by_key == expected_by_key
 
@@ -1417,36 +1384,21 @@ def test_generate_report_with_string_aggregates(
 ):
     """UUID min/max and legacy cast: string aggregates compare by equality with NULL diff."""
     col_name = "min__cast_uuid_string__col_uuid"
-    run_metadata = metadata.RunMetadata(
-        validations={
-            col_name: metadata.ValidationMetadata(
-                source_table_name="test_source",
-                source_table_schema="source_dataset",
-                source_column_name="col_uuid",
-                target_table_name="test_target",
-                target_table_schema="target_dataset",
-                target_column_name="col_uuid",
-                validation_type="Column",
-                aggregation_type="min",
-                primary_keys=[],
-                num_random_rows=None,
-                threshold=threshold,
-            ),
-        },
-        start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-        end_time=None,
-        labels=[],
-        run_id="test-run",
+    run_metadata = _column_run_metadata(
+        col_name,
+        column_name="col_uuid",
+        aggregation_type="min",
+        threshold=threshold,
     )
     source = pyarrow.table({col_name: source_array})
     target = pyarrow.table({col_name: target_array})
 
     report = module_under_test.generate_report(run_metadata, source, target)
 
-    assert len(report) == 1
-    assert report.loc[0, consts.VALIDATION_STATUS] == expected_status
-    assert pandas.isna(report.loc[0, consts.VALIDATION_DIFFERENCE])
-    assert pandas.isna(report.loc[0, consts.VALIDATION_PCT_DIFFERENCE])
+    assert report.num_rows == 1
+    assert report[consts.VALIDATION_STATUS][0].as_py() == expected_status
+    assert report[consts.VALIDATION_DIFFERENCE][0].as_py() is None
+    assert report[consts.VALIDATION_PCT_DIFFERENCE][0].as_py() is None
 
 
 def test_generate_report_with_mixed_numeric_and_string_aggregates(module_under_test):
@@ -1515,32 +1467,35 @@ def test_generate_report_with_mixed_numeric_and_string_aggregates(module_under_t
         run_metadata, source, target, join_on_fields=("grp",)
     )
 
-    by_col = {
-        name: group.sort_values(consts.GROUP_BY_COLUMNS).reset_index(drop=True)
-        for name, group in report.groupby(consts.VALIDATION_NAME)
-    }
+    sorted_rows = report.sort_by([(consts.GROUP_BY_COLUMNS, "ascending")]).to_pylist()
+    by_col = {}
+    for row in sorted_rows:
+        by_col.setdefault(row[consts.VALIDATION_NAME], []).append(row)
 
-    assert list(by_col["count"][consts.VALIDATION_DIFFERENCE]) == [2.0, 0.0]
-    assert list(by_col["count"][consts.VALIDATION_STATUS]) == [
+    assert [r[consts.VALIDATION_DIFFERENCE] for r in by_col["count"]] == [2.0, 0.0]
+    assert [r[consts.VALIDATION_STATUS] for r in by_col["count"]] == [
         consts.VALIDATION_STATUS_FAIL,
         consts.VALIDATION_STATUS_SUCCESS,
     ]
 
-    assert by_col[uuid_col][consts.VALIDATION_DIFFERENCE].isna().all()
-    assert by_col[uuid_col][consts.VALIDATION_PCT_DIFFERENCE].isna().all()
-    assert list(by_col[uuid_col][consts.VALIDATION_STATUS]) == [
+    assert all(r[consts.VALIDATION_DIFFERENCE] is None for r in by_col[uuid_col])
+    assert all(r[consts.VALIDATION_PCT_DIFFERENCE] is None for r in by_col[uuid_col])
+    assert [r[consts.VALIDATION_STATUS] for r in by_col[uuid_col]] == [
         consts.VALIDATION_STATUS_SUCCESS,
         consts.VALIDATION_STATUS_FAIL,
     ]
 
-    assert by_col[legacy_sum_col][consts.VALIDATION_DIFFERENCE].isna().all()
-    assert list(by_col[legacy_sum_col][consts.VALIDATION_STATUS]) == [
+    assert all(r[consts.VALIDATION_DIFFERENCE] is None for r in by_col[legacy_sum_col])
+    assert [r[consts.VALIDATION_STATUS] for r in by_col[legacy_sum_col]] == [
         consts.VALIDATION_STATUS_SUCCESS,
         consts.VALIDATION_STATUS_SUCCESS,
     ]
 
-    assert list(by_col["sum__col_int"][consts.VALIDATION_DIFFERENCE]) == [0.0, 50.0]
-    assert list(by_col["sum__col_int"][consts.VALIDATION_STATUS]) == [
+    assert [r[consts.VALIDATION_DIFFERENCE] for r in by_col["sum__col_int"]] == [
+        0.0,
+        50.0,
+    ]
+    assert [r[consts.VALIDATION_STATUS] for r in by_col["sum__col_int"]] == [
         consts.VALIDATION_STATUS_SUCCESS,
         consts.VALIDATION_STATUS_FAIL,
     ]
@@ -1564,87 +1519,52 @@ def test_generate_report_with_invalid_aggregate_types(
         module_under_test.generate_report(EXAMPLE_RUN_METADATA, source, target)
 
 
-@freeze_time("1998-09-04 07:31:42")
 @pytest.mark.parametrize(
-    ("input_df"),
+    ("input_table"),
     [
-        pandas_df(100, 1),
-        pandas_df(250, 1),
-        pandas_df(500, 1),
+        _make_many_columns_table(100, 1),
+        _make_many_columns_table(250, 1),
+        _make_many_columns_table(500, 1),
     ],
 )
-def test_generate_report_with_many_columns(module_under_test, input_df):
+def test_generate_report_with_many_columns(module_under_test, input_table):
     """Test that combiner works for tables with many validations (no RecursionError)."""
     validations = {
-        _: metadata.ValidationMetadata(
-            source_table_name="test_source",
-            source_table_schema="source_dataset",
-            source_column_name=None if _ == "count" else _,
-            target_table_name="test_target",
-            target_table_schema="target_dataset",
-            target_column_name=None if _ == "count" else _,
-            validation_type="Column",
+        col: _validation_metadata(
+            source_column_name=None if col == "count" else col,
+            target_column_name=None if col == "count" else col,
             aggregation_type="count",
-            primary_keys=[],
-            num_random_rows=None,
-            threshold=0.0,
+            source_table_schema="source_dataset",
+            target_table_schema="target_dataset",
         )
-        for _ in input_df.column_names
+        for col in input_table.column_names
     }
-    run_metadata = metadata.RunMetadata(
-        validations=validations,
-        start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-        end_time=None,
-        labels=[],
-        run_id="test-run",
-    )
+    run_metadata = metadata.RunMetadata(validations=validations)
 
     report = module_under_test.generate_report(
         run_metadata,
-        input_df,  # mock for source_df
-        input_df,  # mock for target_df
+        input_table,
+        input_table,
     )
-    # There are no filters so the resulting Dataframe should have one row per validation.
-    assert len(report) == len(validations)
+    # There are no filters so the resulting Table should have one row per validation.
+    assert report.num_rows == len(validations)
 
 
-@freeze_time("1998-09-04 07:31:42")
 @pytest.mark.parametrize(
-    ("source_df", "target_df", "run_metadata", "expected"),
+    ("source_table", "target_table", "run_metadata", "expected"),
     (
         (
-            pandas.DataFrame({"count": [1]}),
-            pandas.DataFrame({"count": [2]}),
-            metadata.RunMetadata(
-                validations={
-                    "count": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
-                        source_column_name=None,
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
-                        target_column_name=None,
-                        validation_type="Column",
-                        aggregation_type="count",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=0.0,
-                    ),
-                },
-                start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-                end_time=None,
-                labels=[],
-                run_id="test-run",
+            pyarrow.table({"count": [1]}),
+            pyarrow.table({"count": [2]}),
+            _column_run_metadata(
+                "count",
+                column_name=None,
+                aggregation_type="count",
+                source_table_schema="bq-public.source_dataset",
+                target_table_schema="bq-public.target_dataset",
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
-                    consts.CONFIG_RUN_ID: ["test-run"],
-                    consts.CONFIG_START_TIME: [datetime.datetime(1998, 9, 4, 7, 30, 1)],
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            1998, 9, 4, 7, 31, 42, tzinfo=datetime.timezone.utc
-                        )
-                    ],
                     consts.SOURCE_TABLE_NAME: ["bq-public.source_dataset.test_source"],
                     consts.SOURCE_COLUMN_NAME: [None],
                     consts.TARGET_TABLE_NAME: ["bq-public.target_dataset.test_target"],
@@ -1661,47 +1581,43 @@ def test_generate_report_with_many_columns(module_under_test, input_df):
                     consts.VALIDATION_PCT_DIFFERENCE: [100.0],
                     consts.VALIDATION_PCT_THRESHOLD: [0.0],
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_FAIL],
-                    consts.CONFIG_LABELS: [[]],
                 }
             ),
         ),
         (
-            pandas.DataFrame(
-                {"timecol__max": [pandas.Timestamp("2020-07-01T16:00:00Z")]}
-            ),
-            pandas.DataFrame(
-                {"timecol__max": [pandas.Timestamp("2020-07-01T16:00:00Z")]}
-            ),
-            metadata.RunMetadata(
-                validations={
-                    "timecol__max": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
-                        source_column_name="timecol",
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
-                        target_column_name="timecol",
-                        validation_type="Column",
-                        aggregation_type="max",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=0.0,
-                    ),
-                },
-                start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-                end_time=None,
-                labels=[],
-                run_id="test-run",
-            ),
-            pandas.DataFrame(
+            pyarrow.table(
                 {
-                    consts.CONFIG_RUN_ID: ["test-run"],
-                    consts.CONFIG_START_TIME: [datetime.datetime(1998, 9, 4, 7, 30, 1)],
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            1998, 9, 4, 7, 31, 42, tzinfo=datetime.timezone.utc
-                        )
-                    ],
+                    "timecol__max": pyarrow.array(
+                        [
+                            datetime.datetime(
+                                2020, 7, 1, 16, 0, 0, tzinfo=datetime.timezone.utc
+                            )
+                        ],
+                        type=pyarrow.timestamp("ns", tz="UTC"),
+                    )
+                }
+            ),
+            pyarrow.table(
+                {
+                    "timecol__max": pyarrow.array(
+                        [
+                            datetime.datetime(
+                                2020, 7, 1, 16, 0, 0, tzinfo=datetime.timezone.utc
+                            )
+                        ],
+                        type=pyarrow.timestamp("ns", tz="UTC"),
+                    )
+                }
+            ),
+            _column_run_metadata(
+                "timecol__max",
+                column_name="timecol",
+                aggregation_type="max",
+                source_table_schema="bq-public.source_dataset",
+                target_table_schema="bq-public.target_dataset",
+            ),
+            _expected_report_table(
+                {
                     consts.SOURCE_TABLE_NAME: ["bq-public.source_dataset.test_source"],
                     consts.SOURCE_COLUMN_NAME: ["timecol"],
                     consts.TARGET_TABLE_NAME: ["bq-public.target_dataset.test_target"],
@@ -1718,55 +1634,43 @@ def test_generate_report_with_many_columns(module_under_test, input_df):
                     consts.VALIDATION_PCT_DIFFERENCE: [0.0],
                     consts.VALIDATION_PCT_THRESHOLD: [0.0],
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS],
-                    consts.CONFIG_LABELS: [[]],
                 }
             ),
         ),
         (
-            pandas.DataFrame(
+            pyarrow.table(
                 {
-                    "timecol__max": [
-                        pandas.Timestamp(1600000000, unit="s", tz=datetime.timezone.utc)
-                    ]
+                    "timecol__max": pyarrow.array(
+                        [
+                            datetime.datetime.fromtimestamp(
+                                1600000000, tz=datetime.timezone.utc
+                            )
+                        ],
+                        type=pyarrow.timestamp("ns", tz="UTC"),
+                    )
                 }
             ),
-            pandas.DataFrame(
+            pyarrow.table(
                 {
-                    "timecol__max": [
-                        pandas.Timestamp(2000000000, unit="s", tz=datetime.timezone.utc)
-                    ]
+                    "timecol__max": pyarrow.array(
+                        [
+                            datetime.datetime.fromtimestamp(
+                                2000000000, tz=datetime.timezone.utc
+                            )
+                        ],
+                        type=pyarrow.timestamp("ns", tz="UTC"),
+                    )
                 }
             ),
-            metadata.RunMetadata(
-                validations={
-                    "timecol__max": metadata.ValidationMetadata(
-                        source_column_name="timecol",
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
-                        target_column_name="timecol",
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
-                        validation_type="Column",
-                        aggregation_type="max",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=0.0,
-                    ),
-                },
-                start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-                end_time=None,
-                labels=[],
-                run_id="test-run",
+            _column_run_metadata(
+                "timecol__max",
+                column_name="timecol",
+                aggregation_type="max",
+                source_table_schema="bq-public.source_dataset",
+                target_table_schema="bq-public.target_dataset",
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
-                    consts.CONFIG_RUN_ID: ["test-run"],
-                    consts.CONFIG_START_TIME: [datetime.datetime(1998, 9, 4, 7, 30, 1)],
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            1998, 9, 4, 7, 31, 42, tzinfo=datetime.timezone.utc
-                        )
-                    ],
                     consts.SOURCE_TABLE_NAME: ["bq-public.source_dataset.test_source"],
                     consts.SOURCE_COLUMN_NAME: ["timecol"],
                     consts.TARGET_TABLE_NAME: ["bq-public.target_dataset.test_target"],
@@ -1783,58 +1687,26 @@ def test_generate_report_with_many_columns(module_under_test, input_df):
                     consts.VALIDATION_PCT_DIFFERENCE: [25.0],
                     consts.VALIDATION_PCT_THRESHOLD: [0.0],
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_FAIL],
-                    consts.CONFIG_LABELS: [[]],
                 }
             ),
         ),
         (
-            pandas.DataFrame({"count": [8], "sum__ttteeesssttt": [-1]}),
-            pandas.DataFrame({"count": [9], "sum__ttteeesssttt": [1]}),
+            pyarrow.table({"count": [8], "sum__ttteeesssttt": [-1]}),
+            pyarrow.table({"count": [9], "sum__ttteeesssttt": [1]}),
             metadata.RunMetadata(
                 validations={
-                    "count": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
-                        source_column_name=None,
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
-                        target_column_name=None,
-                        validation_type="Column",
-                        aggregation_type="count",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=30.0,
+                    "count": _validation_metadata(
+                        aggregation_type="count", threshold=30.0
                     ),
-                    "sum__ttteeesssttt": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
+                    "sum__ttteeesssttt": _validation_metadata(
                         source_column_name="test_col",
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
                         target_column_name="ttteeesssttt_col",
-                        validation_type="Column",
                         aggregation_type="sum",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=0.0,
                     ),
                 },
-                start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-                end_time=None,
-                labels=[],
-                run_id="test-run",
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
-                    consts.CONFIG_RUN_ID: ["test-run"] * 2,
-                    consts.CONFIG_START_TIME: [datetime.datetime(1998, 9, 4, 7, 30, 1)]
-                    * 2,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            1998, 9, 4, 7, 31, 42, tzinfo=datetime.timezone.utc
-                        )
-                    ]
-                    * 2,
                     consts.SOURCE_TABLE_NAME: [
                         "bq-public.source_dataset.test_source",
                         "bq-public.source_dataset.test_source",
@@ -1860,7 +1732,6 @@ def test_generate_report_with_many_columns(module_under_test, input_df):
                         consts.VALIDATION_STATUS_SUCCESS,
                         consts.VALIDATION_STATUS_FAIL,
                     ],
-                    consts.CONFIG_LABELS: [[]] * 2,
                 }
             ),
         ),
@@ -1869,53 +1740,20 @@ def test_generate_report_with_many_columns(module_under_test, input_df):
         # - sum__a: source=0, target=5 -> difference=5.0, denominator falls back to target (5),
         #   so pct_difference=100.0, status=fail
         (
-            pandas.DataFrame({"count": [0], "sum__a": [0]}),
-            pandas.DataFrame({"count": [0], "sum__a": [5]}),
+            pyarrow.table({"count": [0], "sum__a": [0]}),
+            pyarrow.table({"count": [0], "sum__a": [5]}),
             metadata.RunMetadata(
                 validations={
-                    "count": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
-                        source_column_name=None,
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
-                        target_column_name=None,
-                        validation_type="Column",
-                        aggregation_type="count",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=0.0,
-                    ),
-                    "sum__a": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
+                    "count": _validation_metadata(aggregation_type="count"),
+                    "sum__a": _validation_metadata(
                         source_column_name="a",
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
                         target_column_name="a",
-                        validation_type="Column",
                         aggregation_type="sum",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=0.0,
                     ),
                 },
-                start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-                end_time=None,
-                labels=[],
-                run_id="test-run",
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
-                    consts.CONFIG_RUN_ID: ["test-run"] * 2,
-                    consts.CONFIG_START_TIME: [datetime.datetime(1998, 9, 4, 7, 30, 1)]
-                    * 2,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            1998, 9, 4, 7, 31, 42, tzinfo=datetime.timezone.utc
-                        )
-                    ]
-                    * 2,
                     consts.SOURCE_TABLE_NAME: [
                         "bq-public.source_dataset.test_source",
                         "bq-public.source_dataset.test_source",
@@ -1941,49 +1779,30 @@ def test_generate_report_with_many_columns(module_under_test, input_df):
                         consts.VALIDATION_STATUS_SUCCESS,
                         consts.VALIDATION_STATUS_FAIL,
                     ],
-                    consts.CONFIG_LABELS: [[]] * 2,
                 }
             ),
         ),
     ),
 )
 def test_generate_report_without_group_by(
-    module_under_test, source_df, target_df, run_metadata, expected
+    module_under_test, source_table, target_table, run_metadata, expected
 ):
-    report = module_under_test.generate_report(
-        run_metadata,
-        pyarrow.Table.from_pandas(source_df, preserve_index=False),
-        pyarrow.Table.from_pandas(target_df, preserve_index=False),
-    )
-    # Sort columns by name to order in the comparison.
-    # https://stackoverflow.com/a/11067072/101923
-    # Sort rows by name to order in the comparison.
-    report = (
-        report.sort_values(consts.VALIDATION_NAME)
-        .reset_index(drop=True)
-        .reindex(sorted(report.columns), axis=1)
-    )
-    expected = (
-        expected.sort_values(consts.VALIDATION_NAME)
-        .reset_index(drop=True)
-        .reindex(sorted(expected.columns), axis=1)
-    )
-    _assert_frame_equal(report, expected)
+    report = module_under_test.generate_report(run_metadata, source_table, target_table)
+    _assert_table_equal(report, expected)
 
 
-@freeze_time("1998-09-04 07:31:42")
 @pytest.mark.parametrize(
-    ("source_df", "target_df", "join_on_fields", "run_metadata", "expected"),
+    ("source_table", "target_table", "join_on_fields", "run_metadata", "expected"),
     (
         (
-            pandas.DataFrame(
+            pyarrow.table(
                 {
                     "count": [2, 4, 8, 16],
                     "grp_a": ["a", "a", "b", "b"],
                     "grp_i": [0, 1, 0, 1],
                 }
             ),
-            pandas.DataFrame(
+            pyarrow.table(
                 {
                     "count": [1, 3, 7, 17],
                     "grp_a": ["a", "a", "b", "b"],
@@ -1991,38 +1810,16 @@ def test_generate_report_without_group_by(
                 }
             ),
             ("grp_a", "grp_i"),
-            metadata.RunMetadata(
-                validations={
-                    "count": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
-                        source_column_name=None,
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
-                        target_column_name=None,
-                        validation_type="Column",
-                        aggregation_type="count",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=7.0,
-                    ),
-                },
-                start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-                end_time=None,
-                labels=[],
-                run_id="grouped-test",
+            _column_run_metadata(
+                "count",
+                column_name=None,
+                aggregation_type="count",
+                threshold=7.0,
+                source_table_schema="bq-public.source_dataset",
+                target_table_schema="bq-public.target_dataset",
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
-                    consts.CONFIG_RUN_ID: ["grouped-test"] * 4,
-                    consts.CONFIG_START_TIME: [datetime.datetime(1998, 9, 4, 7, 30, 1)]
-                    * 4,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            1998, 9, 4, 7, 31, 42, tzinfo=datetime.timezone.utc
-                        )
-                    ]
-                    * 4,
                     consts.SOURCE_TABLE_NAME: ["bq-public.source_dataset.test_source"]
                     * 4,
                     consts.SOURCE_COLUMN_NAME: [None] * 4,
@@ -2051,46 +1848,23 @@ def test_generate_report_without_group_by(
                         consts.VALIDATION_STATUS_FAIL,
                         consts.VALIDATION_STATUS_SUCCESS,
                     ],
-                    consts.CONFIG_LABELS: [[]] * 4,
                 }
             ),
         ),
         (
-            pandas.DataFrame({"count": [1, 2], "grp": ['"', "\\"]}),
-            pandas.DataFrame({"count": [3, 4], "grp": ['"', "\\"]}),
+            pyarrow.table({"count": [1, 2], "grp": ['"', "\\"]}),
+            pyarrow.table({"count": [3, 4], "grp": ['"', "\\"]}),
             ("grp",),
-            metadata.RunMetadata(
-                validations={
-                    "count": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
-                        source_column_name=None,
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
-                        target_column_name=None,
-                        validation_type="Column",
-                        aggregation_type="count",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=100.0,
-                    ),
-                },
-                start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-                end_time=None,
-                labels=[],
-                run_id="grouped-test",
+            _column_run_metadata(
+                "count",
+                column_name=None,
+                aggregation_type="count",
+                threshold=100.0,
+                source_table_schema="bq-public.source_dataset",
+                target_table_schema="bq-public.target_dataset",
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
-                    consts.CONFIG_RUN_ID: ["grouped-test"] * 2,
-                    consts.CONFIG_START_TIME: [datetime.datetime(1998, 9, 4, 7, 30, 1)]
-                    * 2,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            1998, 9, 4, 7, 31, 42, tzinfo=datetime.timezone.utc
-                        )
-                    ]
-                    * 2,
                     consts.SOURCE_TABLE_NAME: ["bq-public.source_dataset.test_source"]
                     * 2,
                     consts.SOURCE_COLUMN_NAME: [None] * 2,
@@ -2112,19 +1886,18 @@ def test_generate_report_without_group_by(
                         consts.VALIDATION_STATUS_FAIL,
                         consts.VALIDATION_STATUS_SUCCESS,
                     ],
-                    consts.CONFIG_LABELS: [[]] * 2,
                 }
             ),
         ),
         (
-            pandas.DataFrame(
+            pyarrow.table(
                 {
                     "count": [2, 4, 6, 8],
                     "grp_a": ["a", "a", "c", "c"],
                     "grp_i": [0, 1, 0, 1],
                 }
             ),
-            pandas.DataFrame(
+            pyarrow.table(
                 {
                     "count": [1, 3, 5, 7],
                     "grp_a": ["a", "a", "b", "b"],
@@ -2132,38 +1905,16 @@ def test_generate_report_without_group_by(
                 }
             ),
             ("grp_a", "grp_i"),
-            metadata.RunMetadata(
-                validations={
-                    "count": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
-                        source_column_name=None,
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
-                        target_column_name=None,
-                        validation_type="Column",
-                        aggregation_type="count",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=25.0,
-                    ),
-                },
-                start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-                end_time=None,
-                labels=[],
-                run_id="grouped-test",
+            _column_run_metadata(
+                "count",
+                column_name=None,
+                aggregation_type="count",
+                threshold=25.0,
+                source_table_schema="bq-public.source_dataset",
+                target_table_schema="bq-public.target_dataset",
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
-                    consts.CONFIG_RUN_ID: ["grouped-test"] * 6,
-                    consts.CONFIG_START_TIME: [datetime.datetime(1998, 9, 4, 7, 30, 1)]
-                    * 6,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            1998, 9, 4, 7, 31, 42, tzinfo=datetime.timezone.utc
-                        )
-                    ]
-                    * 6,
                     consts.SOURCE_TABLE_NAME: ["bq-public.source_dataset.test_source"]
                     * 6,
                     consts.SOURCE_COLUMN_NAME: [None] * 6,
@@ -2173,8 +1924,8 @@ def test_generate_report_without_group_by(
                     consts.VALIDATION_TYPE: ["Column"] * 6,
                     consts.AGGREGATION_TYPE: ["count"] * 6,
                     consts.VALIDATION_NAME: ["count"] * 6,
-                    consts.SOURCE_AGG_VALUE: ["2", "4", _NAN, _NAN, "6", "8"],
-                    consts.TARGET_AGG_VALUE: ["1", "3", "5", "7", _NAN, _NAN],
+                    consts.SOURCE_AGG_VALUE: ["2", "4", None, None, "6", "8"],
+                    consts.TARGET_AGG_VALUE: ["1", "3", "5", "7", None, None],
                     consts.GROUP_BY_COLUMNS: [
                         '{"grp_a": "a", "grp_i": "0"}',
                         '{"grp_a": "a", "grp_i": "1"}',
@@ -2185,23 +1936,16 @@ def test_generate_report_without_group_by(
                     ],
                     consts.CONFIG_PRIMARY_KEYS: [None] * 6,
                     consts.NUM_RANDOM_ROWS: [None] * 6,
-                    consts.VALIDATION_DIFFERENCE: [-1.0, -1.0, _NAN, _NAN, _NAN, _NAN],
+                    consts.VALIDATION_DIFFERENCE: [-1.0, -1.0, None, None, None, None],
                     consts.VALIDATION_PCT_DIFFERENCE: [
                         -50.0,
                         -25.0,
-                        _NAN,
-                        _NAN,
-                        _NAN,
-                        _NAN,
+                        None,
+                        None,
+                        None,
+                        None,
                     ],
-                    consts.VALIDATION_PCT_THRESHOLD: [
-                        25.0,
-                        25.0,
-                        25.0,
-                        25.0,
-                        25.0,
-                        25.0,
-                    ],
+                    consts.VALIDATION_PCT_THRESHOLD: [25.0] * 6,
                     consts.VALIDATION_STATUS: [
                         consts.VALIDATION_STATUS_FAIL,
                         consts.VALIDATION_STATUS_SUCCESS,
@@ -2210,7 +1954,6 @@ def test_generate_report_without_group_by(
                         consts.VALIDATION_STATUS_FAIL,
                         consts.VALIDATION_STATUS_FAIL,
                     ],
-                    consts.CONFIG_LABELS: [[]] * 6,
                 }
             ),
         ),
@@ -2218,73 +1961,36 @@ def test_generate_report_without_group_by(
 )
 def test_generate_report_with_group_by(
     module_under_test,
-    source_df,
-    target_df,
+    source_table,
+    target_table,
     join_on_fields,
     run_metadata,
     expected,
 ):
     report = module_under_test.generate_report(
         run_metadata,
-        pyarrow.Table.from_pandas(source_df, preserve_index=False),
-        pyarrow.Table.from_pandas(target_df, preserve_index=False),
+        source_table,
+        target_table,
         join_on_fields=join_on_fields,
     )
-    # Sort columns by name to order in the comparison.
-    # https://stackoverflow.com/a/11067072/101923
-    # Sort rows by name to order in the comparison.
-    report = (
-        report.sort_values(consts.VALIDATION_NAME)
-        .sort_values(consts.GROUP_BY_COLUMNS)
-        .reset_index(drop=True)
-        .reindex(sorted(report.columns), axis=1)
-    )
-    expected = (
-        expected.sort_values(consts.VALIDATION_NAME)
-        .sort_values(consts.GROUP_BY_COLUMNS)
-        .reset_index(drop=True)
-        .reindex(sorted(expected.columns), axis=1)
-    )
-    _assert_frame_equal(report, expected)
+    _assert_table_equal(report, expected, join_on_fields=join_on_fields)
 
 
-@freeze_time("1998-09-04 07:31:42")
 @pytest.mark.parametrize(
-    ("source_df", "target_df", "run_metadata", "expected"),
+    ("source_table", "target_table", "run_metadata", "expected"),
     (
         (
-            pandas.DataFrame({"sum": [8093]}),
-            pandas.DataFrame({"sum": [_NAN]}),
-            metadata.RunMetadata(
-                validations={
-                    "sum": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
-                        source_column_name="test_col",
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
-                        target_column_name="test_col",
-                        validation_type="Column",
-                        aggregation_type="sum",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=0.0,
-                    ),
-                },
-                start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-                end_time=None,
-                labels=[],
-                run_id="test-run",
+            pyarrow.table({"sum": [8093]}),
+            pyarrow.table({"sum": pyarrow.array([_NAN], type=pyarrow.float64())}),
+            _column_run_metadata(
+                "sum",
+                column_name="test_col",
+                aggregation_type="sum",
+                source_table_schema="bq-public.source_dataset",
+                target_table_schema="bq-public.target_dataset",
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
-                    consts.CONFIG_RUN_ID: ["test-run"],
-                    consts.CONFIG_START_TIME: [datetime.datetime(1998, 9, 4, 7, 30, 1)],
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            1998, 9, 4, 7, 31, 42, tzinfo=datetime.timezone.utc
-                        )
-                    ],
                     consts.SOURCE_TABLE_NAME: ["bq-public.source_dataset.test_source"],
                     consts.SOURCE_COLUMN_NAME: ["test_col"],
                     consts.TARGET_TABLE_NAME: ["bq-public.target_dataset.test_target"],
@@ -2301,43 +2007,21 @@ def test_generate_report_with_group_by(
                     consts.VALIDATION_PCT_DIFFERENCE: [_NAN],
                     consts.VALIDATION_PCT_THRESHOLD: [0.0],
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_FAIL],
-                    consts.CONFIG_LABELS: [[]],
                 }
             ),
         ),
         (
-            pandas.DataFrame({"sum": [_NAN]}),
-            pandas.DataFrame({"sum": [8093]}),
-            metadata.RunMetadata(
-                validations={
-                    "sum": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
-                        source_column_name="test_col",
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
-                        target_column_name="test_col",
-                        validation_type="Column",
-                        aggregation_type="sum",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=0.0,
-                    ),
-                },
-                start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-                end_time=None,
-                labels=[],
-                run_id="test-run",
+            pyarrow.table({"sum": pyarrow.array([_NAN], type=pyarrow.float64())}),
+            pyarrow.table({"sum": [8093]}),
+            _column_run_metadata(
+                "sum",
+                column_name="test_col",
+                aggregation_type="sum",
+                source_table_schema="bq-public.source_dataset",
+                target_table_schema="bq-public.target_dataset",
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
-                    consts.CONFIG_RUN_ID: ["test-run"],
-                    consts.CONFIG_START_TIME: [datetime.datetime(1998, 9, 4, 7, 30, 1)],
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            1998, 9, 4, 7, 31, 42, tzinfo=datetime.timezone.utc
-                        )
-                    ],
                     consts.SOURCE_TABLE_NAME: ["bq-public.source_dataset.test_source"],
                     consts.SOURCE_COLUMN_NAME: ["test_col"],
                     consts.TARGET_TABLE_NAME: ["bq-public.target_dataset.test_target"],
@@ -2354,43 +2038,21 @@ def test_generate_report_with_group_by(
                     consts.VALIDATION_PCT_DIFFERENCE: [_NAN],
                     consts.VALIDATION_PCT_THRESHOLD: [0.0],
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_FAIL],
-                    consts.CONFIG_LABELS: [[]],
                 }
             ),
         ),
         (
-            pandas.DataFrame({"sum": [_NAN]}),
-            pandas.DataFrame({"sum": [_NAN]}),
-            metadata.RunMetadata(
-                validations={
-                    "sum": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
-                        source_column_name="test_col",
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
-                        target_column_name="test_col",
-                        validation_type="Column",
-                        aggregation_type="sum",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=0.0,
-                    ),
-                },
-                start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-                end_time=None,
-                labels=[],
-                run_id="test-run",
+            pyarrow.table({"sum": pyarrow.array([_NAN], type=pyarrow.float64())}),
+            pyarrow.table({"sum": pyarrow.array([_NAN], type=pyarrow.float64())}),
+            _column_run_metadata(
+                "sum",
+                column_name="test_col",
+                aggregation_type="sum",
+                source_table_schema="bq-public.source_dataset",
+                target_table_schema="bq-public.target_dataset",
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
-                    consts.CONFIG_RUN_ID: ["test-run"],
-                    consts.CONFIG_START_TIME: [datetime.datetime(1998, 9, 4, 7, 30, 1)],
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            1998, 9, 4, 7, 31, 42, tzinfo=datetime.timezone.utc
-                        )
-                    ],
                     consts.SOURCE_TABLE_NAME: ["bq-public.source_dataset.test_source"],
                     consts.SOURCE_COLUMN_NAME: ["test_col"],
                     consts.TARGET_TABLE_NAME: ["bq-public.target_dataset.test_target"],
@@ -2407,43 +2069,21 @@ def test_generate_report_with_group_by(
                     consts.VALIDATION_PCT_DIFFERENCE: [_NAN],
                     consts.VALIDATION_PCT_THRESHOLD: [0.0],
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS],
-                    consts.CONFIG_LABELS: [[]],
                 }
             ),
         ),
         (
-            pandas.DataFrame({"count": [1]}),
-            pandas.DataFrame({"count": [_NAN]}),
-            metadata.RunMetadata(
-                validations={
-                    "count": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
-                        source_column_name=None,
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
-                        target_column_name=None,
-                        validation_type="Column",
-                        aggregation_type="count",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=0.0,
-                    ),
-                },
-                start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-                end_time=None,
-                labels=[],
-                run_id="test-run",
+            pyarrow.table({"count": [1]}),
+            pyarrow.table({"count": pyarrow.array([_NAN], type=pyarrow.float64())}),
+            _column_run_metadata(
+                "count",
+                column_name=None,
+                aggregation_type="count",
+                source_table_schema="bq-public.source_dataset",
+                target_table_schema="bq-public.target_dataset",
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
-                    consts.CONFIG_RUN_ID: ["test-run"],
-                    consts.CONFIG_START_TIME: [datetime.datetime(1998, 9, 4, 7, 30, 1)],
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            1998, 9, 4, 7, 31, 42, tzinfo=datetime.timezone.utc
-                        )
-                    ],
                     consts.SOURCE_TABLE_NAME: ["bq-public.source_dataset.test_source"],
                     consts.SOURCE_COLUMN_NAME: [None],
                     consts.TARGET_TABLE_NAME: ["bq-public.target_dataset.test_target"],
@@ -2460,58 +2100,31 @@ def test_generate_report_with_group_by(
                     consts.VALIDATION_PCT_DIFFERENCE: [_NAN],
                     consts.VALIDATION_PCT_THRESHOLD: [0.0],
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_FAIL],
-                    consts.CONFIG_LABELS: [[]],
                 }
             ),
         ),
         (
-            pandas.DataFrame({"count": [8], "sum__ttteeesssttt": [-1]}),
-            pandas.DataFrame({"count": [9], "sum__ttteeesssttt": [_NAN]}),
+            pyarrow.table({"count": [8], "sum__ttteeesssttt": [-1]}),
+            pyarrow.table(
+                {
+                    "count": [9],
+                    "sum__ttteeesssttt": pyarrow.array([_NAN], type=pyarrow.float64()),
+                }
+            ),
             metadata.RunMetadata(
                 validations={
-                    "count": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
-                        source_column_name=None,
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
-                        target_column_name=None,
-                        validation_type="Column",
-                        aggregation_type="count",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=30.0,
+                    "count": _validation_metadata(
+                        aggregation_type="count", threshold=30.0
                     ),
-                    "sum__ttteeesssttt": metadata.ValidationMetadata(
-                        source_table_name="test_source",
-                        source_table_schema="bq-public.source_dataset",
+                    "sum__ttteeesssttt": _validation_metadata(
                         source_column_name="test_col",
-                        target_table_name="test_target",
-                        target_table_schema="bq-public.target_dataset",
                         target_column_name="ttteeesssttt_col",
-                        validation_type="Column",
                         aggregation_type="sum",
-                        primary_keys=[],
-                        num_random_rows=None,
-                        threshold=0.0,
                     ),
                 },
-                start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-                end_time=None,
-                labels=[],
-                run_id="test-run",
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
-                    consts.CONFIG_RUN_ID: ["test-run"] * 2,
-                    consts.CONFIG_START_TIME: [datetime.datetime(1998, 9, 4, 7, 30, 1)]
-                    * 2,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            1998, 9, 4, 7, 31, 42, tzinfo=datetime.timezone.utc
-                        )
-                    ]
-                    * 2,
                     consts.SOURCE_TABLE_NAME: [
                         "bq-public.source_dataset.test_source",
                         "bq-public.source_dataset.test_source",
@@ -2537,34 +2150,16 @@ def test_generate_report_with_group_by(
                         consts.VALIDATION_STATUS_SUCCESS,
                         consts.VALIDATION_STATUS_FAIL,
                     ],
-                    consts.CONFIG_LABELS: [[]] * 2,
                 }
             ),
         ),
     ),
 )
 def test_generate_report_with_nan_agg_value(
-    module_under_test, source_df, target_df, run_metadata, expected
+    module_under_test, source_table, target_table, run_metadata, expected
 ):
-    report = module_under_test.generate_report(
-        run_metadata,
-        pyarrow.Table.from_pandas(source_df, preserve_index=False),
-        pyarrow.Table.from_pandas(target_df, preserve_index=False),
-    )
-    # Sort columns by name to order in the comparison.
-    # https://stackoverflow.com/a/11067072/101923
-    # Sort rows by name to order in the comparison.
-    report = (
-        report.sort_values(consts.VALIDATION_NAME)
-        .reset_index(drop=True)
-        .reindex(sorted(report.columns), axis=1)
-    )
-    expected = (
-        expected.sort_values(consts.VALIDATION_NAME)
-        .reset_index(drop=True)
-        .reindex(sorted(expected.columns), axis=1)
-    )
-    _assert_frame_equal(report, expected)
+    report = module_under_test.generate_report(run_metadata, source_table, target_table)
+    _assert_table_equal(report, expected)
 
 
 @pytest.mark.parametrize("float_type", [pyarrow.float64(), pyarrow.float32()])
@@ -2582,33 +2177,15 @@ def test_generate_report_with_ieee_nan_column_validation(
     module_under_test, float_type, source_value, target_value, expected_status
 ):
     """IEEE NaN in Arrow float columns (not Arrow null) must match NaN in column validations."""
-    run_metadata = metadata.RunMetadata(
-        validations={
-            "sum__col": metadata.ValidationMetadata(
-                source_table_name="test_source",
-                source_table_schema="source_dataset",
-                source_column_name="col",
-                target_table_name="test_target",
-                target_table_schema="target_dataset",
-                target_column_name="col",
-                validation_type="Column",
-                aggregation_type="sum",
-                primary_keys=[],
-                num_random_rows=None,
-                threshold=0.0,
-            ),
-        },
-        start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-        end_time=None,
-        labels=[],
-        run_id="test-run",
+    run_metadata = _column_run_metadata(
+        "sum__col", column_name="col", aggregation_type="sum"
     )
     source = pyarrow.table({"sum__col": pyarrow.array([source_value], type=float_type)})
     target = pyarrow.table({"sum__col": pyarrow.array([target_value], type=float_type)})
 
     report = module_under_test.generate_report(run_metadata, source, target)
 
-    assert report.loc[0, consts.VALIDATION_STATUS] == expected_status
+    assert report[consts.VALIDATION_STATUS][0].as_py() == expected_status
 
 
 @pytest.mark.parametrize("float_type", [pyarrow.float64(), pyarrow.float32()])
@@ -2635,7 +2212,7 @@ def test_generate_report_with_ieee_nan_row_validation(module_under_test, float_t
     )
     by_id = {
         json.loads(row[consts.GROUP_BY_COLUMNS])["id"]: row[consts.VALIDATION_STATUS]
-        for _, row in report.iterrows()
+        for row in report.to_pylist()
     }
     assert by_id == {
         "1": consts.VALIDATION_STATUS_SUCCESS,
@@ -2646,7 +2223,7 @@ def test_generate_report_with_ieee_nan_row_validation(module_under_test, float_t
 
 
 @pytest.mark.parametrize(
-    ("run_metadata", "result_df", "source_df", "target_df", "expected"),
+    ("run_metadata", "result_table", "source_table", "target_table", "expected"),
     (
         (
             metadata.RunMetadata(
@@ -2658,25 +2235,25 @@ def test_generate_report_with_ieee_nan_row_validation(module_under_test, float_t
                     2025, 2, 12, 7, 32, 15, tzinfo=datetime.timezone.utc
                 ),
             ),
-            pandas.DataFrame(
+            pyarrow.table(
                 {
                     consts.VALIDATION_TYPE: [consts.ROW_VALIDATION] * 5,
                     consts.CONFIG_PRIMARY_KEYS: ["{id}"] * 5,
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS] * 2
                     + [consts.VALIDATION_STATUS_FAIL] * 3,
                     consts.GROUP_BY_COLUMNS: [
-                        {"id": "1"},
-                        {"id": "2"},
-                        {"id": "3"},
-                        {"id": "4"},
-                        {"id": "8"},
+                        '{"id": "1"}',
+                        '{"id": "2"}',
+                        '{"id": "3"}',
+                        '{"id": "4"}',
+                        '{"id": "8"}',
                     ],
                     consts.SOURCE_AGG_VALUE: [10, 20, 30, 40, None],
                     consts.TARGET_AGG_VALUE: [10, 20, 60, None, 80],
                 }
             ),
-            pandas.DataFrame({"id": [1, 2, 3, 4], "value": [10, 20, 30, 40]}),
-            pandas.DataFrame({"id": [1, 2, 3, 8], "value": [10, 20, 60, 80]}),
+            pyarrow.table({"id": [1, 2, 3, 4], "value": [10, 20, 30, 40]}),
+            pyarrow.table({"id": [1, 2, 3, 8], "value": [10, 20, 60, 80]}),
             {
                 consts.CONFIG_RUN_ID: "test1-run",
                 consts.CONFIG_START_TIME: "2025-02-12T07:30:10+00:00",
@@ -2705,21 +2282,21 @@ def test_generate_report_with_ieee_nan_row_validation(module_under_test, float_t
                     2025, 3, 6, 5, 32, 15, tzinfo=datetime.timezone.utc
                 ),
             ),
-            pandas.DataFrame(
+            pyarrow.table(
                 {
                     consts.VALIDATION_TYPE: [consts.CUSTOM_QUERY] * 2,
                     consts.CONFIG_PRIMARY_KEYS: ["{id}"] * 2,
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS] * 2,
                     consts.GROUP_BY_COLUMNS: [
-                        {"id": "5"},
-                        {"id": "6"},
+                        '{"id": "5"}',
+                        '{"id": "6"}',
                     ],
                     consts.SOURCE_AGG_VALUE: [50, 60],
                     consts.TARGET_AGG_VALUE: [50, 60],
                 }
             ),
-            pandas.DataFrame({"id": [5, 6], "value": [50, 60]}),
-            pandas.DataFrame({"id": [5, 6], "value": [50, 60]}),
+            pyarrow.table({"id": [5, 6], "value": [50, 60]}),
+            pyarrow.table({"id": [5, 6], "value": [50, 60]}),
             {
                 consts.CONFIG_RUN_ID: "test2-run",
                 consts.CONFIG_START_TIME: "2025-03-06T05:30:10+00:00",
@@ -2747,10 +2324,12 @@ def test_generate_report_with_ieee_nan_row_validation(module_under_test, float_t
                     2025, 2, 12, 7, 32, 15, tzinfo=datetime.timezone.utc
                 ),
             ),
-            pandas.DataFrame(
+            pyarrow.table(
                 {
                     consts.VALIDATION_TYPE: [consts.COLUMN_VALIDATION] * 5,
-                    consts.CONFIG_PRIMARY_KEYS: [None] * 5,
+                    consts.CONFIG_PRIMARY_KEYS: pyarrow.array(
+                        [None] * 5, type=pyarrow.string()
+                    ),
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS] * 2
                     + [consts.VALIDATION_STATUS_FAIL] * 3,
                     consts.SOURCE_COLUMN_NAME: ["col1", "col2", "col3", "col4", "col5"],
@@ -2759,8 +2338,8 @@ def test_generate_report_with_ieee_nan_row_validation(module_under_test, float_t
                     consts.TARGET_AGG_VALUE: [10, 20, 60, None, 80],
                 }
             ),
-            pandas.DataFrame(),
-            pandas.DataFrame(),
+            pyarrow.table({}),
+            pyarrow.table({}),
             {
                 consts.CONFIG_RUN_ID: "col-test-run",
                 consts.CONFIG_START_TIME: "2025-02-12T07:30:10+00:00",
@@ -2784,20 +2363,26 @@ def test_generate_report_with_ieee_nan_row_validation(module_under_test, float_t
                     2025, 2, 12, 7, 32, 15, tzinfo=datetime.timezone.utc
                 ),
             ),
-            pandas.DataFrame(
+            pyarrow.table(
                 {
                     consts.VALIDATION_TYPE: [consts.CUSTOM_QUERY] * 5,
-                    consts.CONFIG_PRIMARY_KEYS: [None] * 5,
+                    consts.CONFIG_PRIMARY_KEYS: pyarrow.array(
+                        [None] * 5, type=pyarrow.string()
+                    ),
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS] * 2
                     + [consts.VALIDATION_STATUS_FAIL] * 3,
-                    consts.SOURCE_COLUMN_NAME: [None] * 5,
-                    consts.TARGET_COLUMN_NAME: [None] * 5,
+                    consts.SOURCE_COLUMN_NAME: pyarrow.array(
+                        [None] * 5, type=pyarrow.string()
+                    ),
+                    consts.TARGET_COLUMN_NAME: pyarrow.array(
+                        [None] * 5, type=pyarrow.string()
+                    ),
                     consts.SOURCE_AGG_VALUE: [10, 20, 30, 40, None],
                     consts.TARGET_AGG_VALUE: [10, 20, 60, None, 80],
                 }
             ),
-            pandas.DataFrame(),
-            pandas.DataFrame(),
+            pyarrow.table({}),
+            pyarrow.table({}),
             {
                 consts.CONFIG_RUN_ID: "custom-col-test-run",
                 consts.CONFIG_START_TIME: "2025-02-12T07:30:10+00:00",
@@ -2810,14 +2395,20 @@ def test_generate_report_with_ieee_nan_row_validation(module_under_test, float_t
     ),
 )
 def test_get_summary_with_values_for_all_stats(
-    module_under_test, caplog, run_metadata, result_df, source_df, target_df, expected
+    module_under_test,
+    caplog,
+    run_metadata,
+    result_table,
+    source_table,
+    target_table,
+    expected,
 ):
     caplog.set_level(logging.INFO)
-    module_under_test._get_summary(
+    module_under_test.get_summary(
         run_metadata,
-        pyarrow.Table.from_pandas(result_df, preserve_index=False),
-        pyarrow.Table.from_pandas(source_df, preserve_index=False),
-        pyarrow.Table.from_pandas(target_df, preserve_index=False),
+        result_table,
+        source_table,
+        target_table,
     )
 
     logged = caplog.records[0]  # assuming only one log message
@@ -2830,7 +2421,7 @@ def test_get_summary_with_values_for_all_stats(
 
 
 @pytest.mark.parametrize(
-    ("run_metadata", "result_df", "source_df", "target_df"),
+    ("run_metadata", "result_table", "source_table", "target_table"),
     (
         (
             metadata.RunMetadata(
@@ -2842,29 +2433,33 @@ def test_get_summary_with_values_for_all_stats(
                     2025, 2, 12, 7, 32, 15, tzinfo=datetime.timezone.utc
                 ),
             ),
-            pandas.DataFrame(
-                {
-                    consts.VALIDATION_TYPE: [],
-                    consts.VALIDATION_STATUS: [],
-                    consts.GROUP_BY_COLUMNS: [],
-                    consts.SOURCE_AGG_VALUE: [],
-                    consts.TARGET_AGG_VALUE: [],
-                }
-            ),
-            pandas.DataFrame({"id": [], "value": []}),
-            pandas.DataFrame({"id": [], "value": []}),
+            pyarrow.schema(
+                [
+                    (consts.VALIDATION_TYPE, pyarrow.string()),
+                    (consts.VALIDATION_STATUS, pyarrow.string()),
+                    (consts.GROUP_BY_COLUMNS, pyarrow.string()),
+                    (consts.SOURCE_AGG_VALUE, pyarrow.string()),
+                    (consts.TARGET_AGG_VALUE, pyarrow.string()),
+                ]
+            ).empty_table(),
+            pyarrow.schema(
+                [("id", pyarrow.int64()), ("value", pyarrow.int64())]
+            ).empty_table(),
+            pyarrow.schema(
+                [("id", pyarrow.int64()), ("value", pyarrow.int64())]
+            ).empty_table(),
         ),
     ),
 )
 def test_get_summary_with_empty_inputs(
-    module_under_test, caplog, run_metadata, result_df, source_df, target_df
+    module_under_test, caplog, run_metadata, result_table, source_table, target_table
 ):
     caplog.set_level(logging.INFO)
-    module_under_test._get_summary(
+    module_under_test.get_summary(
         run_metadata,
-        pyarrow.Table.from_pandas(result_df, preserve_index=False),
-        pyarrow.Table.from_pandas(source_df, preserve_index=False),
-        pyarrow.Table.from_pandas(target_df, preserve_index=False),
+        result_table,
+        source_table,
+        target_table,
     )
     assert all(
         module_under_test.COMBINER_GET_SUMMARY_EXC_TEXT not in _.message
@@ -2886,24 +2481,14 @@ def test_generate_report_with_binary_data(module_under_test):
 
     run_metadata = metadata.RunMetadata(
         validations={
-            "bin_col": metadata.ValidationMetadata(
-                source_table_name="test_source",
-                source_table_schema="bq-public.source_dataset",
+            "bin_col": _validation_metadata(
                 source_column_name="bin_col",
-                target_table_name="test_target",
-                target_table_schema="bq-public.target_dataset",
                 target_column_name="bin_col",
                 validation_type="Row",
                 aggregation_type="hash",
                 primary_keys=["id"],
-                num_random_rows=None,
-                threshold=0.0,
             ),
         },
-        start_time=datetime.datetime(1998, 9, 4, 7, 30, 1),
-        end_time=datetime.datetime(1998, 9, 4, 7, 31, 42),
-        labels=[],
-        run_id="test-run",
     )
 
     report = module_under_test.generate_report(
@@ -2914,10 +2499,10 @@ def test_generate_report_with_binary_data(module_under_test):
         is_value_comparison=True,
     )
 
-    assert consts.SOURCE_AGG_VALUE in report.columns
-    assert consts.TARGET_AGG_VALUE in report.columns
-    assert report[consts.SOURCE_AGG_VALUE].iloc[0] == "aced0005"
-    assert report[consts.TARGET_AGG_VALUE].iloc[0] == "aced0005"
+    assert consts.SOURCE_AGG_VALUE in report.column_names
+    assert consts.TARGET_AGG_VALUE in report.column_names
+    assert report[consts.SOURCE_AGG_VALUE][0].as_py() == "aced0005"
+    assert report[consts.TARGET_AGG_VALUE][0].as_py() == "aced0005"
 
 
 @pytest.mark.parametrize(
@@ -3044,7 +2629,7 @@ def test_generate_report_with_binary_data(module_under_test):
                     2026, 9, 28, 17, 45, 52, 947991, tzinfo=datetime.timezone.utc
                 ),
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
                     consts.VALIDATION_NAME: [
                         "count",
@@ -3211,34 +2796,6 @@ def test_generate_report_with_binary_data(module_under_test):
                         consts.VALIDATION_STATUS_SUCCESS,
                         consts.VALIDATION_STATUS_SUCCESS,
                     ],
-                    consts.CONFIG_RUN_ID: ["d48471f6-baf4-436f-9cdd-878f7d57ef3d"] * 15,
-                    consts.CONFIG_LABELS: [[]] * 15,
-                    consts.CONFIG_START_TIME: [
-                        datetime.datetime(
-                            2026,
-                            9,
-                            28,
-                            17,
-                            45,
-                            49,
-                            338186,
-                            tzinfo=datetime.timezone.utc,
-                        )
-                    ]
-                    * 15,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            2026,
-                            9,
-                            28,
-                            17,
-                            45,
-                            52,
-                            947991,
-                            tzinfo=datetime.timezone.utc,
-                        )
-                    ]
-                    * 15,
                 }
             ),
             id="column_custom_query_with_threshold",
@@ -3311,7 +2868,7 @@ def test_generate_report_with_binary_data(module_under_test):
                     2026, 9, 15, 17, 41, 53, 610613, tzinfo=datetime.timezone.utc
                 ),
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
                     consts.VALIDATION_NAME: [
                         "count",
@@ -3333,34 +2890,6 @@ def test_generate_report_with_binary_data(module_under_test):
                     consts.VALIDATION_PCT_DIFFERENCE: [0.0, 0.0, 0.0],
                     consts.VALIDATION_PCT_THRESHOLD: [0.0, 0.0, 0.0],
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS] * 3,
-                    consts.CONFIG_RUN_ID: ["186f78e3-0b76-42ff-a02f-64bc5f328d7c"] * 3,
-                    consts.CONFIG_LABELS: [[]] * 3,
-                    consts.CONFIG_START_TIME: [
-                        datetime.datetime(
-                            2026,
-                            9,
-                            15,
-                            17,
-                            41,
-                            49,
-                            885792,
-                            tzinfo=datetime.timezone.utc,
-                        )
-                    ]
-                    * 3,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            2026,
-                            9,
-                            15,
-                            17,
-                            41,
-                            53,
-                            610613,
-                            tzinfo=datetime.timezone.utc,
-                        )
-                    ]
-                    * 3,
                 }
             ),
             id="column_validation",
@@ -3435,7 +2964,7 @@ def test_generate_report_with_binary_data(module_under_test):
                     2026, 9, 15, 19, 21, 3, 252970, tzinfo=datetime.timezone.utc
                 ),
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
                     consts.VALIDATION_NAME: [
                         "count",
@@ -3488,20 +3017,6 @@ def test_generate_report_with_binary_data(module_under_test):
                     consts.VALIDATION_PCT_DIFFERENCE: [0.0] * 9,
                     consts.VALIDATION_PCT_THRESHOLD: [0.0] * 9,
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS] * 9,
-                    consts.CONFIG_RUN_ID: ["2e8bc264-22a8-4d0c-9605-f9c92daec4e0"] * 9,
-                    consts.CONFIG_LABELS: [[]] * 9,
-                    consts.CONFIG_START_TIME: [
-                        datetime.datetime(
-                            2026, 9, 15, 19, 21, 0, 253135, tzinfo=datetime.timezone.utc
-                        )
-                    ]
-                    * 9,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            2026, 9, 15, 19, 21, 3, 252970, tzinfo=datetime.timezone.utc
-                        )
-                    ]
-                    * 9,
                 }
             ),
             id="column_validation_with_grouped_by",
@@ -3698,7 +3213,7 @@ def test_generate_report_with_binary_data(module_under_test):
                     2026, 9, 27, 22, 16, 28, 937587, tzinfo=datetime.timezone.utc
                 ),
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
                     consts.VALIDATION_NAME: [
                         "col_int8",
@@ -3829,31 +3344,10 @@ def test_generate_report_with_binary_data(module_under_test):
                     * 7,
                     consts.CONFIG_PRIMARY_KEYS: ["{id}"] * 21,
                     consts.NUM_RANDOM_ROWS: [None] * 21,
-                    consts.VALIDATION_DIFFERENCE: [_NAN] * 21,
-                    consts.VALIDATION_PCT_DIFFERENCE: [_NAN] * 21,
+                    consts.VALIDATION_DIFFERENCE: [None] * 21,
+                    consts.VALIDATION_PCT_DIFFERENCE: [None] * 21,
                     consts.VALIDATION_PCT_THRESHOLD: [0.0] * 21,
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS] * 21,
-                    consts.CONFIG_RUN_ID: ["ea8a48b2-b4ba-4275-b58c-85b2b75fa3ed"] * 21,
-                    consts.CONFIG_LABELS: [[]] * 21,
-                    consts.CONFIG_START_TIME: [
-                        datetime.datetime(
-                            2026, 9, 27, 22, 16, 26, 52563, tzinfo=datetime.timezone.utc
-                        )
-                    ]
-                    * 21,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            2026,
-                            9,
-                            27,
-                            22,
-                            16,
-                            28,
-                            937587,
-                            tzinfo=datetime.timezone.utc,
-                        )
-                    ]
-                    * 21,
                 }
             ),
             id="comp_row_many_types_validation",
@@ -3913,7 +3407,7 @@ def test_generate_report_with_binary_data(module_under_test):
                     2026, 9, 18, 16, 31, 14, 127144, tzinfo=datetime.timezone.utc
                 ),
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
                     consts.VALIDATION_NAME: [
                         "col_int8",
@@ -3953,31 +3447,10 @@ def test_generate_report_with_binary_data(module_under_test):
                     * 2,
                     consts.CONFIG_PRIMARY_KEYS: ["{id}"] * 6,
                     consts.NUM_RANDOM_ROWS: [None] * 6,
-                    consts.VALIDATION_DIFFERENCE: [_NAN] * 6,
-                    consts.VALIDATION_PCT_DIFFERENCE: [_NAN] * 6,
+                    consts.VALIDATION_DIFFERENCE: [None] * 6,
+                    consts.VALIDATION_PCT_DIFFERENCE: [None] * 6,
                     consts.VALIDATION_PCT_THRESHOLD: [0.0] * 6,
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS] * 6,
-                    consts.CONFIG_RUN_ID: ["cb07cc0e-252e-4204-b07f-c220175c0a75"] * 6,
-                    consts.CONFIG_LABELS: [[]] * 6,
-                    consts.CONFIG_START_TIME: [
-                        datetime.datetime(
-                            2026, 9, 18, 16, 31, 9, 788079, tzinfo=datetime.timezone.utc
-                        )
-                    ]
-                    * 6,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            2026,
-                            9,
-                            18,
-                            16,
-                            31,
-                            14,
-                            127144,
-                            tzinfo=datetime.timezone.utc,
-                        )
-                    ]
-                    * 6,
                 }
             ),
             id="comp_row_validation",
@@ -4030,7 +3503,7 @@ def test_generate_report_with_binary_data(module_under_test):
                     2026, 9, 15, 19, 27, 52, 707596, tzinfo=datetime.timezone.utc
                 ),
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
                     consts.VALIDATION_NAME: ["hash__all"] * 3,
                     consts.VALIDATION_TYPE: ["Row"] * 3,
@@ -4056,38 +3529,10 @@ def test_generate_report_with_binary_data(module_under_test):
                     ],
                     consts.CONFIG_PRIMARY_KEYS: ["{id}"] * 3,
                     consts.NUM_RANDOM_ROWS: [None] * 3,
-                    consts.VALIDATION_DIFFERENCE: [_NAN] * 3,
-                    consts.VALIDATION_PCT_DIFFERENCE: [_NAN] * 3,
+                    consts.VALIDATION_DIFFERENCE: [None] * 3,
+                    consts.VALIDATION_PCT_DIFFERENCE: [None] * 3,
                     consts.VALIDATION_PCT_THRESHOLD: [0.0] * 3,
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS] * 3,
-                    consts.CONFIG_RUN_ID: ["17afba6b-e05a-4bad-ad18-d7ceb7d1ad2a"] * 3,
-                    consts.CONFIG_LABELS: [[]] * 3,
-                    consts.CONFIG_START_TIME: [
-                        datetime.datetime(
-                            2026,
-                            9,
-                            15,
-                            19,
-                            27,
-                            49,
-                            142728,
-                            tzinfo=datetime.timezone.utc,
-                        )
-                    ]
-                    * 3,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            2026,
-                            9,
-                            15,
-                            19,
-                            27,
-                            52,
-                            707596,
-                            tzinfo=datetime.timezone.utc,
-                        )
-                    ]
-                    * 3,
                 }
             ),
             id="row_validation",
@@ -4165,7 +3610,7 @@ def test_generate_report_with_binary_data(module_under_test):
                     2026, 9, 28, 1, 23, 41, 256741, tzinfo=datetime.timezone.utc
                 ),
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
                     consts.VALIDATION_NAME: ["binary_id"] * 5 + ["other_data"] * 5,
                     consts.VALIDATION_TYPE: ["Row"] * 10,
@@ -4208,24 +3653,10 @@ def test_generate_report_with_binary_data(module_under_test):
                     * 2,
                     consts.CONFIG_PRIMARY_KEYS: ["{int_id}"] * 10,
                     consts.NUM_RANDOM_ROWS: [None] * 10,
-                    consts.VALIDATION_DIFFERENCE: [_NAN] * 10,
-                    consts.VALIDATION_PCT_DIFFERENCE: [_NAN] * 10,
+                    consts.VALIDATION_DIFFERENCE: [None] * 10,
+                    consts.VALIDATION_PCT_DIFFERENCE: [None] * 10,
                     consts.VALIDATION_PCT_THRESHOLD: [0.0] * 10,
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS] * 10,
-                    consts.CONFIG_RUN_ID: ["174a2bdb-265c-4230-9b51-cb8178285709"] * 10,
-                    consts.CONFIG_LABELS: [[]] * 10,
-                    consts.CONFIG_START_TIME: [
-                        datetime.datetime(
-                            2026, 9, 28, 1, 23, 38, 293669, tzinfo=datetime.timezone.utc
-                        )
-                    ]
-                    * 10,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            2026, 9, 28, 1, 23, 41, 256741, tzinfo=datetime.timezone.utc
-                        )
-                    ]
-                    * 10,
                 }
             ),
             id="row_validation_comparison_binary",
@@ -4276,7 +3707,7 @@ def test_generate_report_with_binary_data(module_under_test):
                     2026, 9, 30, 21, 47, 13, 752809, tzinfo=datetime.timezone.utc
                 ),
             ),
-            pandas.DataFrame(
+            _expected_report_table(
                 {
                     consts.VALIDATION_NAME: ["hash__all"] * 2,
                     consts.VALIDATION_TYPE: ["Row"] * 2,
@@ -4299,31 +3730,10 @@ def test_generate_report_with_binary_data(module_under_test):
                     ],
                     consts.CONFIG_PRIMARY_KEYS: ["{id}"] * 2,
                     consts.NUM_RANDOM_ROWS: [2, 2],
-                    consts.VALIDATION_DIFFERENCE: [_NAN] * 2,
-                    consts.VALIDATION_PCT_DIFFERENCE: [_NAN] * 2,
+                    consts.VALIDATION_DIFFERENCE: [None] * 2,
+                    consts.VALIDATION_PCT_DIFFERENCE: [None] * 2,
                     consts.VALIDATION_PCT_THRESHOLD: [0.0] * 2,
                     consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS] * 2,
-                    consts.CONFIG_RUN_ID: ["e91b0d8a-560e-4118-9e97-6095fdf094ba"] * 2,
-                    consts.CONFIG_LABELS: [[]] * 2,
-                    consts.CONFIG_START_TIME: [
-                        datetime.datetime(
-                            2026, 9, 30, 21, 47, 5, 427114, tzinfo=datetime.timezone.utc
-                        )
-                    ]
-                    * 2,
-                    consts.CONFIG_END_TIME: [
-                        datetime.datetime(
-                            2026,
-                            9,
-                            30,
-                            21,
-                            47,
-                            13,
-                            752809,
-                            tzinfo=datetime.timezone.utc,
-                        )
-                    ]
-                    * 2,
                 }
             ),
             id="row_validation_random_row",
@@ -4339,25 +3749,11 @@ def test_generate_report_captured_reports(
     run_metadata,
     expected,
 ):
-    with freeze_time(run_metadata.end_time):
-        report = module_under_test.generate_report(
-            run_metadata,
-            source_table,
-            target_table,
-            join_on_fields=join_on_fields,
-            is_value_comparison=is_value_comparison,
-        )
-    sort_cols = [consts.VALIDATION_NAME]
-    if join_on_fields:
-        sort_cols.append(consts.GROUP_BY_COLUMNS)
-    report = (
-        report.sort_values(sort_cols, key=lambda s: s.astype(str))
-        .reset_index(drop=True)
-        .reindex(sorted(report.columns), axis=1)
+    report = module_under_test.generate_report(
+        run_metadata,
+        source_table,
+        target_table,
+        join_on_fields=join_on_fields,
+        is_value_comparison=is_value_comparison,
     )
-    expected = (
-        expected.sort_values(sort_cols, key=lambda s: s.astype(str))
-        .reset_index(drop=True)
-        .reindex(sorted(expected.columns), axis=1)
-    )
-    _assert_frame_equal(report, expected)
+    _assert_table_equal(report, expected, join_on_fields=join_on_fields)

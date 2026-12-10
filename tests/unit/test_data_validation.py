@@ -1170,3 +1170,57 @@ def test_prepare_pk_filter_values_oracle_padded_char_with_null(module_under_test
         is_binary=False,
     )
     assert result == ["ALG001    ", None]
+
+
+def test_execute_populates_run_metadata_columns(module_under_test, fs):
+    """DataValidation.execute() sets end_time and populates run_id, labels, start_time, end_time."""
+    _create_table_file(SOURCE_TABLE_FILE_PATH, JSON_DATA)
+    _create_table_file(TARGET_TABLE_FILE_PATH, JSON_DATA)
+
+    config = {
+        **SAMPLE_CONFIG,
+        consts.CONFIG_RUN_ID: DUMMY_RUN_ID,
+        consts.CONFIG_LABELS: [("env", "dev")],
+    }
+    client = module_under_test.DataValidation(config)
+    result_df = client.execute()
+
+    assert len(result_df) == 2
+    assert len(result_df.columns) == 20
+    assert client.run_metadata.end_time is not None
+    assert client.run_metadata.end_time >= client.run_metadata.start_time
+    assert list(result_df[consts.CONFIG_RUN_ID]) == [DUMMY_RUN_ID] * 2
+    assert list(result_df[consts.CONFIG_LABELS]) == [[("env", "dev")]] * 2
+    assert (result_df[consts.CONFIG_START_TIME] == client.run_metadata.start_time).all()
+    assert (result_df[consts.CONFIG_END_TIME] == client.run_metadata.end_time).all()
+
+
+def test_execute_populates_run_metadata_columns_when_empty(module_under_test, fs):
+    """Empty row validation reports still include all 20 columns with UTC timestamp dtypes."""
+    json_data = _get_fake_json_data(_generate_fake_data(rows=1, second_range=0))
+    _create_table_file(SOURCE_TABLE_FILE_PATH, json_data)
+    _create_table_file(TARGET_TABLE_FILE_PATH, json_data)
+
+    config = {
+        **SAMPLE_ROW_CONFIG,
+        consts.CONFIG_FILTERS: [
+            {
+                consts.CONFIG_TYPE: consts.FILTER_TYPE_EQUALS,
+                consts.CONFIG_FILTER_SOURCE_COLUMN: "id",
+                consts.CONFIG_FILTER_SOURCE_VALUE: -999,
+                consts.CONFIG_FILTER_TARGET_COLUMN: "id",
+                consts.CONFIG_FILTER_TARGET_VALUE: -999,
+            }
+        ],
+        consts.CONFIG_FILTER_STATUS: None,
+        consts.CONFIG_RESULT_HANDLER: None,
+        consts.CONFIG_LABELS: [("env", "dev")],
+    }
+    client = module_under_test.DataValidation(config)
+    result_df = client.execute()
+
+    assert result_df.empty
+    assert len(result_df.columns) == 20
+    assert client.run_metadata.end_time is not None
+    assert str(result_df[consts.CONFIG_START_TIME].dtype) == "datetime64[ns, UTC]"
+    assert str(result_df[consts.CONFIG_END_TIME].dtype) == "datetime64[ns, UTC]"
