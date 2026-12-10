@@ -2,6 +2,23 @@
 
 ## Untagged
 
+## [8.12.0](https://github.com/GoogleCloudPlatform/professional-services-data-validator/compare/v8.11.0...v8.12.0) (2026-12-10)
+
+
+### Features
+
+* Add --continue-on-error option for multi-table validations ([#1933](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1933)) ([964b27c](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/964b27c275cb5e40f1cb4aaf398e57b212e0bd34))
+* Add UUID support for Spanner ([#1929](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1929)) ([bc88a72](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/bc88a72547f8ee2058c41937b24e7efbf9f2bdfa))
+* Update Combiner in DVT to use Pyarrow ([#1823](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1823)) ([ad2a352](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/ad2a3522846dbe47dc552259b2e909b5da42a5f6))
+
+
+### Bug Fixes
+
+* Inline SQL Server cast format and style literals to reduce query parameters ([#1928](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1928)) ([cef5fc7](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/cef5fc71d761762a9234f37d480a36978abaac12))
+* Random row fails for large decimal primary keys ([#1927](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1927)) ([4476be3](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/4476be357778c0338212017b178cc74962e65448))
+* Spanner find tables fix for views ([#1919](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1919)) ([f66e6a4](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/f66e6a4a6971e637896503a1b1313fbcf5adf1f2))
+* Support ibm-db-sa 0.5.0 type reflection in the Db2 backend ([#1930](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1930)) ([eb5d0aa](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/eb5d0aa23bc3ae9c85e2c17c46841ab8f36b3c3c)), refs [#1921](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1921)
+
 ## [8.11.0](https://github.com/GoogleCloudPlatform/professional-services-data-validator/compare/v8.10.2...v8.11.0) (2026-12-01)
 
 
