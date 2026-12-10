@@ -558,8 +558,7 @@ def test_column_validation_large_decimals_to_bigquery():
     cols = "col_dec_18,col_dec_38,col_dec_38_9,col_dec_38_30"
     # Excluded col_dec_38 from std_cols due to stddev_samp inconsistent results. See issue-1540.
     std_cols = "col_dec_18,col_dec_38_9,col_dec_38_30"
-    # TODO Add col_dec_38 to avg_cols below when issue-1551 is complete.
-    avg_cols = "col_dec_18,col_dec_38_9,col_dec_38_30"
+    avg_cols = "col_dec_18,col_dec_38,col_dec_38_9,col_dec_38_30"
     column_validation_test(
         tables="pso_data_validator.dvt_large_decimals",
         tc="bq-conn",
@@ -897,7 +896,6 @@ def test_row_validation_vol_composite_pk_to_postgres():
     new=mock_get_connection_config,
 )
 def test_row_validation_comp_fields_oracle_to_postgres():
-    # TODO Change cols below to include col_num_38 when issue-1454 is complete.
     # TODO Change cols below to include col_json/col_jsonb when issue-1338 is complete.
     # Excluded col_float32,col_float64 due to the lossy nature of BINARY_FLOAT/DOUBLE.
     cols = ",".join(
@@ -908,7 +906,6 @@ def test_row_validation_comp_fields_oracle_to_postgres():
             not in (
                 "col_float32",
                 "col_float64",
-                "col_num_38",
                 "col_json",
                 "col_jsonb",
             )
