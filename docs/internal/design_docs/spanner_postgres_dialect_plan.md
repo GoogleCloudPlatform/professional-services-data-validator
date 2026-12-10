@@ -1,282 +1,170 @@
-# Spanner PostgreSQL Dialect: Replan (issue #1725)
+# Spanner PostgreSQL Dialect: Implementation Plan (issue #1725)
 
 > [!IMPORTANT]
-> **Decision (2026-11-09): Option B, native Spanner client with dialect auto-detection.** See [§7](#7-decision-option-b-design-and-revised-plan) for the design and revised phases. §3–§4 are kept as the record of the options considered. The §6 decisions are all made, and §5 shows a status for each question. The current phase list with exit criteria is [§8.5](#85-updated-phase-list).
->
-> **FLOAT32 split out (2026-11-09):** the `FLOAT32` → `dt.float32` mapping fix is tracked as **issue #1875** (branch `1875-spanner-float32-signaturevalidationerror`) and is being worked on independently. It is **out of scope** for this branch: don't carry the prototype's `FLOAT32` change over.
->
-> **Clear error split out (2026-11-09):** the clear error for a PG-dialect database on the existing `Spanner` connection is tracked as **issue #1877** (separate small PR off `develop`).
+> **Approach:** Native `google-cloud-spanner` client with automatic dialect detection on the existing `Spanner` connection, paired with a compile-only SQLAlchemy PostgreSQL compiler. All technical spikes (compile-only Alchemy, dialect detection, and live Spanner PG SQL verification) are complete.
 
-Current branch: `1725-spanner-postgresql-dialect` (= `develop` @ `9669eef0`, Ibis 7.1.0, SQLAlchemy 2.0.51, google-cloud-spanner 3.69.0)
-
-> [!NOTE]
-> `spangres-experiment` was last merged with `develop` **after** the Ibis 7.1 upgrade (merge-base = 8.9.3, `d5507d41`), so the prototype code already targets Ibis 7.1. It merges into the current branch with **one conflict** (`tests/unit/test_clients.py`). `spangres-experiment` and `issue-1702-using-duckdb` share **no files**, so the 1702 dependency is about behaviour, not merge conflicts.
+**Baseline:** branch `1725-spanner-postgresql-dialect` (`b09b3560`, merged with `origin/develop` @ `964b27c2`; Ibis 7.1.0, SQLAlchemy 2.0.51, `google-cloud-spanner` >=3.62.0).
 
 ---
 
-## 1. Branch review
+## 1. Starting point
 
-### 1.1 `spangres-experiment` (prototype, ~1,250 lines, 16 files)
+The PyArrow migration (**#1823**) and several GoogleSQL Spanner improvements are already merged into this branch. The PG-dialect implementation builds directly on them:
 
-**Architecture:** PGAdapter sidecar (Java/Docker) → `psycopg2` → a new SQLAlchemy dialect `spanner_postgres+psycopg2` → `ibis_spanner_postgres.Backend(PostgresBackend)` with a copied and adjusted Postgres operation registry.
-
-| Area | What the prototype did | Status |
-|---|---|---|
-| Connection | New `SpannerPostgres` source type: `--host`, `--port` (PGAdapter) | Works, but it has gaps (see below) |
-| Reflection (`dialect.py`) | Rebuilds `get_columns` / `get_multi_columns` without `format_type()` (Spanner doesn't support it). Hard-codes `numeric` → `numeric(38,9)`. Stubs out PK/FK/index/constraint reflection. | Works for schema validation |
-| PK detection | `list_primary_key_columns` via `information_schema.indexes` (`PRIMARY_KEY`) | Works (auto `-pks` test) |
-| Session | `StaticPool`, `SET TIMEZONE = UTC`, `_safe_raw_sql` without a transaction | Works |
-| Custom query types | `raw_column_metadata` uses `cursor.description` OIDs | Written, not tested end-to-end |
-| Registry | `StringJoin` → `\|\|`, `Count(numeric/jsonb)` → cast to text, timestamp casts → `timestamptz`, drop `AT TIME ZONE`, `RawSQL`, `BinaryLength`, `PaddedCharLength`, epoch seconds | Works |
-| Hash/bytea | `HashBytes` raises an error, `to_hex`/`from_hex` casts are knowingly broken | **Blocked: Spanner PG has no `encode(...,'hex')` or `to_hex`** |
-| Other bits | `FLOAT32` mapping in `ibis_cloud_spanner/datatypes.py` (a real fix for GoogleSQL Spanner too); a whitespace-only Oracle change | Unrelated to the feature. `FLOAT32` is now tracked separately as #1875; drop the Oracle whitespace change |
-| Tests | `test_spanner_pg.py`: schema, column (no stddev: `stddev_samp(bigint)` unsupported), row concat, auto-pks, find-tables, raw query, connections add | Passed against a live PGAdapter |
-
-**Not covered by the prototype:** generate-table-partitions, comparison-fields, random rows, custom-query validations, row hash, bytea columns in row validation, `--std`.
-
-**Prototype defects to fix rather than copy:**
-- `spanner_postgres_connect()` only accepts host/port/user/password, and it never passes a database. The unit test passes `project_id/instance_id/database_id`, so it **can't pass** as written.
-- Code copied from the GoogleSQL backend that doesn't apply: `version` returns the Spanner client version, and `instance_id`/`dataset_id`/`database()` point at attributes that don't exist.
-- `user="u"/password="p"` defaults that are then thrown away (`user=None`).
-- `list_tables()` raises `NotImplementedError`, yet a find-tables test exists. Need to confirm which path find-tables actually takes.
-- `numeric(38,9)` hides Spanner PG's arbitrary-precision `numeric`, which can give misleading schema validation results against BigQuery `BIGNUMERIC` or Postgres.
-- Mixed copyright years/headers.
-
-### 1.2 `issue-1702-using-duckdb` (the name is out of date: it now uses **PyArrow, not DuckDB**)
-
-| Change | Effect on Spanner PG |
+| Already in `develop` | What it provides for Spanner PG |
 |---|---|
-| `data_validation.py`: `client.execute()` → `client.to_pyarrow()` for source/target queries | **Changes what every backend must provide to fetch results** (pandas → Arrow) |
-| `ibis_addon/operations.py`: global monkey-patch of `BaseSQLBackend.to_pyarrow_batches` and `BaseBackend.to_pyarrow` (per-column `pa.array()` inference via `_cursor_batches` → `_safe_raw_sql` → `fetchmany`) | Any new backend inherits this. How psycopg2/Spanner values (Decimal, tz-aware datetime, jsonb dict/list, bytes) become Arrow types is decided here |
-| `combiner.py` rewritten in PyArrow: `pc.equal(src, tgt)` on native types, binary → `.hex()` for **display only**, timestamps → epoch seconds | Row comparison now needs **identical Arrow types** on both sides. A bytea hash compared with a hex-string hash raises a type error instead of failing the row |
-| Spanner (GoogleSQL) backend not modified | `SpannerCursor` only has `fetchall()` (no `fetchmany()`), so the native Spanner backend's `to_pyarrow()` probably **breaks** on that branch. I haven't run it; `test_spanner.py` isn't listed in the branch's verification runs |
-| Extra files (AGENTS.md, `combiner_capture.py`, design docs) | Not relevant |
+| PyArrow combiner & execution patches (`ad2a3522`, #1823) | Validation queries and random-row sampling fetch Arrow tables via `to_pyarrow()`. `third_party/ibis/ibis_pyarrow/execution.py` provides `_unify_record_batches()` and `_align_table_preserving_precision()`. |
+| Standalone Spanner Arrow converter (`third_party/ibis/ibis_cloud_spanner/to_pyarrow.py`) | Converts `StreamedResultSet` rows into typed Arrow record batches from `result.metadata.row_type.fields`, with unit tests in `tests/unit/ibis_spanner/test_to_pyarrow.py`. |
+| Data-plane dialect query (`7023b0b2`, #1879) | `SPANNER_DIALECT_QUERY` (`information_schema.database_options`) identifies `'GOOGLE_STANDARD_SQL'` vs `'POSTGRESQL'` using only `roles/spanner.databaseReader` and zero Admin API calls. |
+| Expanded Spanner types (`16f26083` #1878, `ba82c439` #1907, `bc88a725` #1929) | `FLOAT32`, `ARRAY`, `UUID`, and clear `TypeError` handling for unsupported types are already implemented in `datatypes.py` and `to_pyarrow.py`. |
+| `information_schema` metadata (`70a8a9f3` #1896, `64fe5403` #1904, `f66e6a4a` #1919) | `NOT NULL` detection, primary-key auto-detection, and view-aware `list_tables()` / `dvt_list_tables()` already run as data queries without Admin API calls. |
+| Spanner parity test suite (`c95fe124`, #1892) & `noxfile.py` | `tests/system/data_sources/test_spanner.py` (1,114 lines) and `third_party/ibis/ibis_cloud_spanner/tests/` define the full parity bar. `nox -s integration_spanner_pg` is already wired to `tests/system/data_sources/test_spanner_pg.py` using `PROJECT_ID`. |
+| `connections test` (`7d485df3`, #1895) & decimal PK literals (`4476be35`, #1927) | Dialect detection on connect validates credentials automatically. `FilterField._format_decimal_literal()` emits plain fixed-point decimals for any backend other than `"bigquery"` and `"spanner"`. |
+
+**Test database gap:** The Spanner PG test database (`pso_data_validator_pg`) currently contains 4 tables (`pso_data_validator.dvt_core_types`, `dvt_null_not_null`, `dvt_spg_types`, and `public.dvt_core_types`), versus 24 tables and views in GoogleSQL `pso_data_validator`. Phase 3 adds the remaining PG DDL/DML tables and `dvt_core_types_vw`.
 
 ---
 
-## 2. What we can do now vs what waits for 1702
-
-The rule: **anything that generates SQL or reads metadata can go ahead now. Anything that depends on the type or format of fetched results, or on how results are compared, should wait.**
-
-| Work item | Now? | Why |
-|---|---|---|
-| Fail clearly when the existing `Spanner` connection hits a PG-dialect database (`Database.database_dialect == POSTGRESQL`). This is the exact #1725 report (backtick error) | ✅ Now (**#1877**) | Small, helps users straight away, no fetch-path dependency |
-| `FLOAT32` mapping fix in `ibis_cloud_spanner/datatypes.py` | ✅ Now (**#1875**, in progress separately) | Separate bug fix, not part of this branch |
-| Connection plumbing: `consts`, `cli_tools`, `clients.CLIENT_LOOKUP`, secret manager, docs, unit tests | ✅ Now | Same under either option (see §3) |
-| SQL generation: compiler and registry (`StringJoin`, `Count` casts, timestamptz casts, stddev cast, epoch seconds, padded char, `RawSQL`), with unit tests in `tests/unit/ibis_addon/test_compiler_matrix.py` style | ✅ Now | Compile-only, no execution path involved |
-| Metadata: column reflection without `format_type`, PK detection, `raw_column_metadata` for custom queries, list schemas/tables for find-tables | ✅ Now | Doesn't go through the combiner |
-| **Schema validation** end to end | ✅ Now | `schema_validation.py` doesn't use the combiner |
-| `data-validation query`, `find-tables`, `connections add` system tests | ✅ Now | Don't use the combiner |
-| generate-table-partitions | ⚠️ Now (low risk) | Uses `.execute()` in `partition_builder.py`, which 1702 doesn't touch |
-| Test infra: Spanner PG database in the test project, DDL (`spanner_postgres_test_tables.sql`), PGAdapter in CI if Option A | ✅ Now | Independent |
-| **Spike:** can Spanner PG make hex in SQL at all? (`CAST(bytea AS text)` output, any `spanner.*` function, `get_byte` workarounds) | ✅ Now | Decides the row-hash design |
-| Column validation system tests (expected values/formats) | ⛔ Wait | Expected values depend on the combiner's `_format_value` and on decimal/timestamp handling, which 1702 rewrites |
-| Row validation (concat/hash/comparison-fields/random rows) system tests | ⛔ Wait | Same, plus `pc.equal` strict typing |
-| Row **hash** support (bytea → hex) | ⛔ Wait (unless the spike finds a SQL answer) | The fallback, hex-encoding a returned `sha256()` bytea client-side before comparing, fits naturally in 1702's Arrow fetch/combiner. Building it in the pandas combiner would be throwaway work |
-| bytea/jsonb/numeric result normalisation (e.g. jsonb returned as dict/list) | ⛔ Wait | Decided by 1702's `pa.array()` inference |
-| **Native-client execution (Option B)** | ✅ Now, *if it reuses the GoogleSQL Spanner fetch path* | Revised after choosing B (§7): if the PG backend shares the existing Spanner `execute()` → pandas code, it works end to end on `develop` today. When 1702 lands, both Spanner dialects move to `to_pyarrow` in **one** change (which 1702 probably needs anyway, see §1.2) |
-
-> [!TIP]
-> Column and row validations *can* be built now against the pandas combiner, but someone pays for re-baselining later. If Spanner PG lands first, 1702 has to carry it, and that adds work to an already large PR. Agreeing the merge order with the 1702 owner is the cheapest fix.
-
----
-
-## 3. Implementation options
-
-| | **A. PGAdapter + psycopg2** (prototype) | **A+. A, improved** | **B. Native `google-cloud-spanner` client, auto-detect dialect** | C. `spanner_dbapi` as a SQLAlchemy driver | D. `sqlalchemy-spanner` |
-|---|---|---|---|---|---|
-| User needs a sidecar | Yes (Java/Docker) | Yes | **No** | No | No |
-| Connection type | New `SpannerPostgres` (host/port) | New `SpannerPostgres` (project/instance/database + PGAdapter host/port; DB passed as `projects/p/instances/i/databases/d`) | **Existing `Spanner`**, the dialect is detected | Existing `Spanner` | n/a |
-| Fixes #1725 as reported (same connection, no extra steps) | No | No | **Yes** | Yes | n/a |
-| Reuses prototype registry | Yes | Yes | Yes (compile with the SQLAlchemy PG dialect and send the SQL string to `snapshot.execute_sql`) | Yes | n/a |
-| Reflection | pg_catalog emulation workarounds (`format_type` missing) | Same | Spanner's own schema API / `information_schema` (typed result fields, mapped by `ibis_cloud_spanner/datatypes.py`; that mapping ignores `type_annotation` today, so `PG_NUMERIC`/`PG_JSONB` handling has to be added, see §7.2) | pg_catalog through dbapi | n/a |
-| Blocked by 1702 | Partly (results/compare) | Partly | **Mostly** (execution path) | — | — |
-| Survives an Ibis 9/10 upgrade | **Poorly**: `dialect.py` and SQLAlchemy reflection go away (Ibis 9+ Postgres is sqlglot + psycopg directly) | Poorly | Better: only the compiler needs porting (to a sqlglot `PostgresCompiler` subclass); fetch/metadata stay native | — | — |
-| Viability | Proven | Proven plus small changes | Needs a spike: an Ibis 7.1 `AlchemyCompiler` working from a hand-built `sa.Table` with no live engine | **Rejected**: the installed `spanner_dbapi` has no dialect awareness (rewrites params to GoogleSQL `@a0`) | **Rejected**: GoogleSQL only |
-
-### Recommendation
-
-1. **Ship the "now" items whichever option wins:** the #1725 clear error (now #1877), the FLOAT32 fix (now #1875), registry/compiler with unit tests, the hex spike, test DDL/infra.
-2. **Choose between A+ and B before writing the backend.**
-   - **B** is the better product (no sidecar, works with the connection users already create, fewer workarounds, holds up better through the Ibis upgrade the combiner review already expects). It depends more on 1702, and it carries one technical risk (compile-only Alchemy) that a ~1-day spike can settle.
-   - **A+** can deliver schema validation, find-tables and query **now**, and column/row once 1702 lands. Its weak point is that the reflection layer gets rewritten at the next Ibis upgrade.
-   - A reasonable middle path: build the registry/compiler so it's **independent of the transport**. Then A+ can ship first and B can be added later behind dialect detection, reusing the same compiler.
-
----
-
-## 4. Proposed phases
-
-```mermaid
-flowchart LR
-  P0["Phase 0 (now)<br/>Clear error (#1877)<br/>FLOAT32 fix (#1875)<br/>Spikes: hex in SQL, compile-only Alchemy"]
-  P1["Phase 1 (now)<br/>Transport-independent compiler/registry<br/>Metadata + PK + custom-query types<br/>Unit tests"]
-  P2["Phase 2 (now)<br/>Connection + backend (A+ or B-stub)<br/>Schema validation, find-tables, query<br/>System tests + CI infra"]
-  M{{"issue-1702 merged"}}
-  P3["Phase 3<br/>Arrow fetch for Spanner PG (and fix native Spanner to_pyarrow)<br/>Column validation + tests"]
-  P4["Phase 4<br/>Row: concat, comparison-fields, random rows<br/>Row hash (SQL hex or client-side hex)<br/>generate-table-partitions"]
-  P0 --> P1 --> P2 --> M --> P3 --> P4
-```
-
----
-
-## 5. Spikes / open technical questions
-
-> [!NOTE]
-> Status as of 2026-11-09: **open:** 1, 2, 3. **Partly decided:** 5. **Decided:** 4, 6. Each item has a status line.
-
-1. **Hex encoding in Spanner PG.** *Status: open, Phase 0 spike.* Check `CAST(sha256(x) AS text)` / `varchar` output (PG `\x…` format, base64, or an error?), any `spanner.*` hex/base64 function, and a `get_byte`-based expression. If none work: the hash column returns raw bytea and DVT hex-encodes it client-side before `pc.equal` (needs 1702). bytea columns *inside* concat/hash stay unsupported unless SQL hex exists.
-2. **Compile-only Alchemy (Option B).** *Status: open, Phase 0 spike, and it gates the Phase 1 compiler code.* Can Ibis 7.1 compile row-hash and aggregate queries from a `sa.Table` built from Spanner schema metadata, using `SpannerPostgresDialect` with `literal_binds`, without a connection? Promising sign: `tests/unit/ibis_addon/test_compiler_matrix.py` already compiles with `PostgreSQLCompiler` and no connection. Known catch (noted in that file for Db2): compiling an `UnboundTable` goes through sqlglot to resolve the table name, and sqlglot raises "Unknown dialect" for dialect names it doesn't know. The spike must check this for a `spanner_postgres` dialect name (bind real `sa.Table`s, or keep the sqlglot dialect as `postgres`).
-3. **`stddev_samp(bigint)`, `count(numeric)`.** *Status: open, needs a live Spanner PG database (Phase 0 test database, confirmed in Phase 3).* Confirm the cast workarounds produce identical results to other engines.
-4. **Schema semantics.** *Status: decided (§7.2): for the PG backend, `schema.table` means a real PG schema, default `public` (`Database.default_schema_name`). GoogleSQL Spanner behaviour is unchanged.* In GoogleSQL Spanner, DVT treats the "schema" part of `schema.table` as the database. In PG-dialect Spanner, real named schemas exist (default `public`).
-5. **numeric precision reporting.** *Status: partly decided (§7.2): `PG_NUMERIC` maps to an arbitrary-precision decimal, not `numeric(38,9)`. Still open: how schema validation should compare that unbounded decimal with fixed-precision targets (BigQuery `NUMERIC`/`BIGNUMERIC`, Postgres `numeric(p,s)`). Decide in Phase 2 with the annotation-aware types.* Is `numeric(38,9)` acceptable, or should it map to an unbounded decimal?
-6. **1702 + native Spanner.** *Status: decided (§8): GoogleSQL Spanner `to_pyarrow` is fixed on 1702. As of `origin/issue-1702-using-duckdb` @ `39b562f4` (2026-11-09) that branch doesn't touch `ibis_cloud_spanner/` or `test_spanner.py` yet.* Confirm whether `to_pyarrow()` works for the GoogleSQL Spanner backend on the 1702 branch (`SpannerCursor` has no `fetchmany`). If not, it's a 1702 bug, and fixing it is a prerequisite for Option B.
-
-## 6. Decisions needed
-
-> [!NOTE]
-> All decided on 2026-11-09. Kept as the record.
-
-- ~~**Option A+ vs B** (or both, sharing one compiler).~~ **Decided:** Option B (§7).
-- ~~**Merge order** with the 1702 owner: does Spanner PG column/row support wait for 1702, or land first so 1702 has to cover it?~~ **Decided:** this branch waits for 1702, and 1702 implements GoogleSQL Spanner `to_pyarrow` (§8). The fallback if 1702 is slow is in §8.4.
-- ~~Is a **PGAdapter dependency** acceptable for DVT's deployment targets (Cloud Run / Functions / containers)?~~ **Decided:** moot. The PGAdapter path is dropped (§8).
-
----
-
-## 7. Decision: Option B, design and revised plan
-
-### 7.1 Does B really mean less work at an Ibis upgrade? Yes, but not zero
-
-From Ibis 9, every SQL backend compiles with **sqlglot**, and Postgres runs on psycopg directly. Both SQLAlchemy compilers *and* the string compilers (which today's GoogleSQL Spanner backend uses) are removed.
-
-| Layer | Option A at Ibis 9/10 | Option B at Ibis 9/10 |
-|---|---|---|
-| Compiler / operation registry (Spanner PG SQL differences) | **Rewrite** as a sqlglot `PostgresCompiler` subclass | **Rewrite** as a sqlglot `PostgresCompiler` subclass (same cost) |
-| Reflection / metadata | Rewrite: SQLAlchemy `dialect.py` goes away, and Ibis 9 Postgres `get_schema` still uses `format_type()`, which Spanner lacks, so it needs overriding again | **No change**: native Spanner `information_schema` / result-set field types |
-| Connection / session / driver | Rebase onto the new psycopg Postgres backend, keep PGAdapter | **No change**: `google-cloud-spanner` |
-| Result fetching | Follows whatever Postgres does | Shared with GoogleSQL Spanner, so ported **once** for both dialects |
-
-So B avoids reworking reflection, connection and fetch, and shares the port of the native plumbing with the GoogleSQL Spanner backend, which has to be ported anyway. The **compiler gets rewritten under either option.** To keep that cost low:
-
-> [!TIP]
-> Keep everything SQLAlchemy-specific in **one module** (`compiler.py` + `registry.py`), and keep a written list of the Spanner PG SQL differences (e.g. "`concat_ws` → `||`", "`count(numeric)` → `count(CAST(x AS text))`") as unit tests that check the **generated SQL text**. Those tests carry over to the sqlglot compiler unchanged, and they act as the port's acceptance suite.
-
-### 7.2 Target architecture (Ibis 7.1)
+## 2. Target architecture
 
 ```mermaid
 flowchart TD
   CFG["Existing 'Spanner' connection<br/>(project / instance / database)"] --> CONNECT["spanner_connect()"]
-  CONNECT --> DETECT{"database dialect?"}
-  DETECT -- GOOGLE_STANDARD_SQL --> GSQL["ibis_cloud_spanner.Backend<br/>(unchanged, name='spanner')"]
+  CONNECT --> DETECT{"SPANNER_DIALECT_QUERY<br/>(data-plane snapshot)"}
+  DETECT -- GOOGLE_STANDARD_SQL --> GSQL["SpannerBackend<br/>(name='spanner')"]
   DETECT -- POSTGRESQL --> PG["SpannerPostgresBackend<br/>(name='spanner_postgres')"]
-  GSQL --> MIX["Shared native mixin:<br/>client, snapshot, raw_sql,<br/>execute / to_pyarrow, field → ibis type"]
-  PG --> MIX
-  PG --> COMP["SpannerPostgresCompiler (compile-only)<br/>SQLAlchemy PG dialect + prototype registry deltas<br/>(only SQLAlchemy-aware module)"]
-  PG --> META["Metadata via native SQL:<br/>information_schema.columns / index_columns<br/>result.fields (PG_NUMERIC, PG_JSONB annotations)"]
-  MIX --> SPANNER[("Cloud Spanner (gRPC)")]
+  GSQL --> SHARED["Shared native helpers:<br/>client/database reuse, snapshot,<br/>record_batches_from_result, datatypes"]
+  PG --> SHARED
+  PG --> COMP["SpannerPostgresCompiler (compile-only)<br/>SQLAlchemy PG dialect + registry deltas<br/>(sole SQLAlchemy-aware module)"]
+  PG --> META["PG metadata via native SQL:<br/>information_schema.schemata / tables /<br/>columns / index_columns + LIMIT 0 fields"]
+  SHARED --> SPANNER[("Cloud Spanner (gRPC)")]
 ```
 
-Key design points:
-- **No new connection type.** `spanner_connect()` returns a different backend class depending on the dialect. It needs its own `name` because DVT branches on `client.name` in many places (`clients.py`, query builder, `ibis_addon/operations.py`).
-- **Dialect detection.** `Database.database_dialect` calls `reload()` (the admin `GetDatabase` RPC) when the dialect is unknown, which may need more than `roles/spanner.databaseReader`. Fallback: a data-plane probe that works in both dialects, e.g. `SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'pg_catalog'` (to be checked in the spike), plus an optional connection override.
-- **Compile-only SQLAlchemy.** Build `sa.Table` objects from native metadata and compile Ibis exprs with a driverless `SpannerPostgresDialect(PGDialect)` using `literal_binds`. Send the SQL string to `snapshot.execute_sql`. The prototype's `dialect.py` reflection workarounds are **not needed**.
-- **Types.** Extend `ibis_cloud_spanner/datatypes.py` to respect `type_annotation` (`PG_NUMERIC` → arbitrary-precision decimal instead of `NUMERIC(38,9)`, `PG_JSONB` → json). Custom-query column types come from `result.fields`, so the psycopg2 OID map isn't needed.
-- **Schemas.** PG dialect has real schemas (`Database.default_schema_name == "public"`). `schema.table` in DVT means a real PG schema for this backend, not the database as it does for GoogleSQL Spanner.
-- **Prototype pieces to carry over:** the registry deltas (`StringJoin`, `Count` casts, timestamptz casts, no `AT TIME ZONE`, `RawSQL`, `BinaryLength`, `PaddedCharLength`, epoch seconds), the PK query against `information_schema.index_columns`, the test DDL, and `test_spanner_pg.py` (with the PGAdapter config replaced by Spanner instance/database config).
-- **Prototype pieces to drop:** PGAdapter, psycopg2 dialect registration, `dialect.py`, the OID map, `StaticPool`/`SET TIMEZONE` (Spanner timestamps are UTC through the native API), and the `SpannerPostgres` connection type/CLI/docs. Also leave out the `FLOAT32` mapping change: #1875 owns it.
+### Key design points
 
-### 7.3 Revised phases
-
-> [!NOTE]
-> Superseded by the sequencing in [§8](#8-sequencing-decision-blocked-on-1702), which keeps this branch blocked until 1702 lands.
-
-```mermaid
-flowchart LR
-  S["Phase 0: spikes (now)<br/>1 compile-only Alchemy<br/>2 dialect detection + IAM<br/>3 hex in Spanner PG SQL"]
-  Q["Phase 1: quick wins (now)<br/>Clear error for PG dialect on 'Spanner' (#1877)<br/>FLOAT32 mapping fix (#1875)"]
-  F["Phase 2: foundation (now)<br/>Native mixin refactor of ibis_cloud_spanner (no behaviour change)<br/>Annotation-aware types<br/>SQL-text unit tests for registry deltas"]
-  B["Phase 3: backend (now)<br/>SpannerPostgresBackend + dialect routing<br/>Schema validation, find-tables, query, custom-query types<br/>Column validation on current pandas path"]
-  M{{"issue-1702 merged"}}
-  A["Phase 4: Arrow (after 1702)<br/>Shared Spanner to_pyarrow for both dialects<br/>(typed from result.fields, no inference)<br/>Re-baseline column tests"]
-  R["Phase 5: rows (after 1702)<br/>concat, comparison-fields, random rows<br/>Row hash: SQL hex or client-side hex<br/>generate-table-partitions"]
-  S --> F
-  Q --> F
-  F --> B --> M --> A --> R
-```
-
-| Phase | Scope | Blocked by 1702? | Exit criteria |
-|---|---|---|---|
-| 0 Spikes | (1) Compile a row-hash and an aggregate query against a hand-built `sa.Table` with no engine. (2) `database_dialect` with `databaseReader`-only credentials, plus the probe-query fallback. (3) Hex encoding options in Spanner PG | No | Go/no-go on compile-only. Detection method chosen. Hash design chosen |
-| 1 Quick wins | Clear error when the existing `Spanner` connection hits a PG database (#1877). `FLOAT32` mapping (#1875, separate) | No | Separate small PRs merged |
-| 2 Foundation | Pull client/snapshot/raw_sql/execute/type mapping out of `ibis_cloud_spanner.Backend` into a mixin with no behaviour change. Annotation-aware types. Registry deltas with SQL-text tests | No | `test_spanner.py` and unit tests unchanged and green |
-| 3 Backend | `SpannerPostgresBackend`, routing in `spanner_connect`, metadata, PK detection, schema/find-tables/query/custom-query types, column validation via the shared pandas `execute()` | No (column test baselines will move after 1702) | `test_spanner_pg.py` schema/column/find-tables/query tests green |
-| 4 Arrow | Implement `to_pyarrow` for the shared mixin (fixes GoogleSQL Spanner on the 1702 path too). Re-baseline column tests | **Yes** | Both Spanner suites green on the Arrow path |
-| 5 Rows | Concat, comparison-fields, random rows, partitions, row hash (bytea hex normalisation if needed) | **Yes** (hash and type strictness) | Full `test_spanner_pg.py` parity with `test_spanner.py` |
-
-### 7.4 Risks
-
-- **Compile-only Alchemy turns out awkward in Ibis 7.1.** `BaseAlchemyBackend` assumes a live engine in many places. Fallback: put a SQLAlchemy mock engine (`create_mock_engine`) behind the backend, or write a small string compiler. Either way it's still confined to the compiler module.
-- **Detection needs admin IAM.** Covered by the probe-query fallback and an explicit override.
-- **No SQL hex function.** Row hash then depends on client-side hex after 1702, and bytea columns *inside* concat/hash stay unsupported. That needs documenting.
-- **The 1702 merge order slips.** Phases 0–3 deliver user value (clear error, schema validation, column validation) without it.
-
-### 7.5 Still open
-
-- ~~Does the 1702 owner agree that `to_pyarrow` for the shared Spanner mixin (Phase 4) belongs in 1702 or straight after it?~~ **Decided:** GoogleSQL Spanner `to_pyarrow` goes on 1702 (§8).
-- ~~Keep a PGAdapter path at all?~~ **Decided:** dropped (§8).
+- **Single `Spanner` connection type with dialect routing:** `spanner_connect()` opens one `spanner.Client`, `Instance`, and `Database`, runs `SPANNER_DIALECT_QUERY`, and passes those handles to `SpannerBackend` (`name = "spanner"`) or `SpannerPostgresBackend` (`name = "spanner_postgres"`). Reusing `self.database_name` everywhere avoids leaking a session pool and maintenance thread per query.
+- **No Admin API metadata calls:** `google.cloud.spanner_v1.table.Table.schema` and `Table.exists()` trigger `database.reload()` (two Admin API RPCs). Both backends should read table schemas directly via `SELECT * FROM ... LIMIT 0` on `self.database_name.snapshot()`, avoiding Admin API quota and extra IAM permissions.
+- **Compile-only SQLAlchemy encapsulated in one module:** `SpannerPostgresBackend` builds `sa.Table` objects from native Spanner metadata with `con = None` and compiles expressions using `PostgreSQLCompiler` + `literal_binds=True`.
+  - Keep `"spanner_postgres"` **out** of `clients.IBIS_ALCHEMY_BACKENDS` (so `_verify_connection()` does not call `con.connect()`).
+  - Return the bound SQL `str` from `SpannerPostgresBackend.compile()`. That makes `util.ibis_table_to_sql()`, `--dry-run`, verbose logging, and `partition_builder.py` work unchanged.
+  - Set `_dialect_name = "postgresql"` on the translator so `UnboundTable` compilation in `test_compiler_matrix.py` passes sqlglot without unknown-dialect errors.
+  - Delegate `SpannerPostgresBackend.execute()` to `self.to_pyarrow(expr, ...).to_pandas()` so any remaining `.execute()` caller (such as `partition_builder.py`) works.
+- **Annotation-aware datatypes and `PG_NUMERIC` Arrow fetch:**
+  - `datatypes.py` inspects `field.type_annotation` recursively (including `array_element_type`). `TypeCode.NUMERIC` with `TypeAnnotationCode.PG_NUMERIC` maps to unbounded `dt.Decimal()`. `PG_JSONB` maps via `TypeCode.JSON` to `dt.json`, and `PG_OID` via `TypeCode.INT64` to `dt.int64`.
+  - `to_pyarrow.py` cannot map `PG_NUMERIC` to GoogleSQL's fixed `pa.decimal128(38, 9)`—even `avg(bigint)` returns scale-16 `PG_NUMERIC` and raises `pa.ArrowInvalid: Rescaling Decimal128 value would cause data loss`. For `PG_NUMERIC` columns (and `ARRAY<PG_NUMERIC>`), infer the Arrow decimal type per chunk via `pa.array(values)` (falling back to `pa.decimal128(38, 9)` if all-NULL) and unify chunks with `third_party/ibis/ibis_pyarrow/execution.py::_unify_record_batches`. Downstream, `_cast_column_preserving_precision()` already preserves wider precision and scale against `dt.Decimal().to_pyarrow()`.
+- **Client-side hex for row hash (zero `combiner.py` changes):**
+  - `ops.HashBytes` has Ibis dtype `dt.binary` (`pa.binary()`). Other DVT engines return a 64-character lowercase hex string (`pa.string()`), which `_align_table_preserving_precision()` casts to 64-byte ASCII hex `pa.binary()`.
+  - Because Spanner PG has no SQL hex function (§3), `SpannerPostgresCompiler` compiles `ops.HashBytes` to `sha256(CAST(arg AS bytea))` (returning 32 raw bytes). In `SpannerPostgresBackend.to_pyarrow_batches()`, detect output columns produced by `ops.HashBytes` and convert raw decoded bytes to lowercase `.hex()` strings (`pa.string()`) before alignment casts them to `pa.binary()`. Note that PyArrow `pc.equal(pa.binary(), pa.string())` does not raise—it compares raw bytes to UTF-8 bytes and returns `False`—so normalising `HashBytes` columns inside the backend prevents silent row mismatches.
+- **Real PostgreSQL schemas and schema validation:**
+  - `schema.table` refers to a PG schema (default `'public'`), not a Spanner database ID.
+  - `list_databases()` queries `information_schema.schemata` excluding `information_schema`, `pg_catalog`, and `spanner_sys`.
+  - `list_tables()`, `dvt_list_tables()`, `get_schema()`, and `list_primary_key_columns()` filter on `table_schema = $1` (default `'public'`) using `$1`/`$2` positional parameters (`params={"p1": ..., "p2": ...}`).
+  - In `schema_validation.py`, unbounded `"decimal"` versus fixed-precision targets (`decimal(38,9)`, `decimal(10,2)`) requires `--allow-list`, matching open-source PostgreSQL bare `numeric` behaviour. No change to `schema_validation.py` is needed.
+- **DVT `client.name` plumbing checklist:**
+  - `data_validation/clients.py::get_ibis_table`: pass `schema=schema_name` for `"spanner_postgres"` (unlike `"spanner"`, which ignores schema).
+  - `data_validation/clients.py::get_ibis_table_schema`: pass `schema_name` to `client.get_schema(table_name, schema_name)`.
+  - `data_validation/query_builder/random_row_builder.py`: add `"spanner_postgres"` to `SUPPORTS_SORT_BY_RANDOM` (standard `ORDER BY ibis.random() LIMIT N` path, compiling `ops.RandomScalar` to `gen_random_uuid()`).
+  - `third_party/ibis/ibis_addon/operations.py`: import and wire `SpannerPostgresExprTranslator` operations.
+  - `SpannerPostgresBackend.dvt_tuple_in_supported()`: return `True`.
 
 ---
 
-## 8. Sequencing decision: blocked on 1702
+## 3. Verified Spanner PostgreSQL SQL behaviours
 
-**Decided (2026-11-09):**
-- `to_pyarrow` for the GoogleSQL Spanner backend is done **on 1702**.
-- This branch stays **blocked until 1702 is merged** (revisit if 1702 is slow, see §8.4).
-- **The PGAdapter path is dropped.** No `SpannerPostgres` connection type, no psycopg2 dialect, no PGAdapter docs or CI.
+Verified on 2026-12-10 via read-only queries against live `pso_data_validator_pg` and local Ibis 7.1.0 compilation:
 
-### 8.1 What changes because 1702 owns Spanner `to_pyarrow`
+### Timezone evaluation (native gRPC SQL defaults to `America/Los_Angeles`)
+Spanner returns `TIMESTAMPTZ` values in UTC over gRPC, but SQL expressions evaluate in `America/Los_Angeles`. `AT TIME ZONE`, `timezone()`, and `SHOW`/`SET TIMEZONE` all return `501 not supported`:
+- `to_char(TIMESTAMPTZ '1970-01-01 00:00:01+00:00', 'YYYY-MM-DD HH24:MI:SS')` returns `'1969-12-31 16:00:01'` (and `0001-01-01` wraps to `'0001-12-31 16:07:02'`).
+- `CAST(DATE '1970-01-02' AS timestamptz)` returns `1970-01-02 08:00:00+00:00`, shifting `EXTRACT(EPOCH FROM date_trunc('second', DATE '1970-01-02'))` to `115200` instead of `86400`.
+- `CAST(TIMESTAMPTZ '1970-01-02 01:00:00+00:00' AS date)` returns `1970-01-01`.
+- Pure-SQL UTC expressions in §4 (`spanner.date(arg, 'UTC')`, `(arg - DATE '1970-01-01') * 86400`, `CAST(CAST(arg AS text) || ' 00:00:00+00:00' AS timestamptz)`, and `EXTRACT(EPOCH FROM ...)` arithmetic) were verified exact across `0001-01-01` to `9999-12-31`.
 
-- The **shared native mixin refactor** of `ibis_cloud_spanner/__init__.py` (old Phase 2) would conflict with 1702's Spanner changes, so it **moves after 1702**.
-- `ibis_cloud_spanner/datatypes.py` (annotation-aware types) is likely touched by 1702's Arrow conversion too, so that also waits.
-- Anything in **new files** (`third_party/ibis/ibis_spanner_postgres/*`, new unit tests) can't conflict, so it can be written now and sit on this branch.
+### Bytea, hex, and SHA-256
+- `encode(bytea, text)`, `decode(text, text)`, `to_hex(bigint)` return `501 not supported`; `to_hex(bytea)`, `spanner.to_hex(bytea)`, and `get_byte(bytea, bigint)` do not exist. None of the 49 `spanner.*` functions in `pg_catalog.pg_proc` encode or decode hex.
+- `CAST(bytea AS text)` decodes UTF-8 rather than formatting `\x` hex, failing with `400 Invalid cast of bytes to UTF8 string` on arbitrary binary data (`sha256(...)`, `\xdeadbeef`).
+- `convert_to(..., 'UTF8')` returns `501`, while `CAST(text AS bytea)` encodes UTF-8 directly. `sha256(CAST('Ünïcödé' AS bytea))` matches Python `hashlib.sha256` byte-for-byte.
 
-### 8.2 Work that doesn't need to wait
+### Aggregates and numeric formatting
+- All built-in standard deviation and variance functions (`stddev_samp`, `stddev`, `stddev_pop`, `var_samp`, `variance`) return `501 not supported` for `bigint`, `double precision`, and `numeric`. The `PG_NUMERIC` algebraic formula in §4 avoids floating-point cancellation on large constant decimals (e.g. `col_dec_20` -> `0.0`) and returns `NULL` when `count <= 1` (guarding against PostgreSQL's `GREATEST(NULL, 0) -> 0`).
+- `count(numeric)` and `count(jsonb)` return `501 not supported` (cast to `text` required). `count(bytea)`, `count(uuid)`, and `count(bool)` work directly.
+- `sum(bigint)` and `avg(bigint)` return `TypeCode.NUMERIC` with `PG_NUMERIC` annotation (scale 16 on `avg(bigint)`).
+- `min`/`max` do not exist for `uuid`, `bytea`, or `bool` (already handled by DVT's `uuid_string` cast and `byte_length` pre-aggregation step).
+- `trim_scale(numeric)` returns `501 not supported`, and `CAST(numeric AS text)` preserves trailing fractional zeros (`123.30` -> `'123.30'`).
 
-| Item | Where | Why it's safe |
+### Wide concatenation, sampling, tuple `IN`, window functions, and metadata
+- `concat_ws` returns `501`; `concat(...)` caps at 100 arguments; linear 400-term `||` fails with `stack depth limit exceeded (max_stack_depth = 100kB)`. `array_to_string(ARRAY[...], sep)` succeeds on 400 elements with flat parse depth.
+- `random()` returns `501`. Both `TABLESAMPLE spanner.reservoir (N)` (no `ROWS` keyword, base tables) and `ORDER BY gen_random_uuid() LIMIT N` (distinct per row, works on tables and subqueries) succeed.
+- Tuple `IN` (`(k1, k2) IN ((...), (...))`) is supported.
+- `ROW_NUMBER() OVER (...)` returns `501 Statements with WINDOW clauses are not supported`, so Spanner PG is target-only for `generate-table-partitions`.
+- Custom queries: `WITH` inside subqueries (`SELECT * FROM (WITH ...) AS t0`) and `VALUES` in `FROM` return `501 not supported`.
+- Metadata: `information_schema.index_columns` exposes `index_type` directly (no join to `indexes` needed); `information_schema.tables` exposes `table_type` and `spanner_state`. Unquoted DDL identifiers fold to lowercase (`"pso_data_validator"."DVT_CORE_TYPES"` returns `42P01`, while unquoted `pso_data_validator.DVT_CORE_TYPES` resolves).
+
+---
+
+## 4. Compiler and registry deltas
+
+Keep all SQLAlchemy logic isolated in `third_party/ibis/ibis_spanner_postgres/compiler.py` and `registry.py`. Each row below gets a SQL-text unit test in `tests/unit/ibis_addon/test_compiler_matrix.py` or `tests/unit/ibis_spanner_postgres/test_compiler.py`, which also serves as the acceptance suite for a future Ibis 9/10 sqlglot port:
+
+| Operation / case | Spanner PG SQL output | Reason |
 |---|---|---|
-| Clear error when the existing `Spanner` connection hits a PG-dialect database (spin-off from #1725) | **Issue #1877**, separate small PR off `develop` | ~10 lines in `do_connect`. A trivial conflict at worst. Turns today's confusing backtick error into a clear message. If the dialect lookup fails (e.g. `PermissionDenied` on the admin `GetDatabase` RPC), DVT logs it and connects as before |
-| `FLOAT32` → `dt.float32` mapping | **Issue #1875**, separate PR off `develop` (branch `1875-spanner-float32-signaturevalidationerror`), worked on independently | One-line bug fix for GoogleSQL Spanner. Not a dependency of this branch; if PG `float4` columns are tested here before #1875 merges, expect the same failure |
-| Spikes: compile-only Alchemy, dialect detection IAM / probe query, hex in Spanner PG SQL | Scratch / this branch | No production code |
-| Compiler + registry deltas + SQL-text unit tests | This branch (new files only) | Doesn't touch 1702's files. This is also the acceptance suite for the later sqlglot port |
-| Test DDL for the Spanner PG test database, creating the test database | This branch / test project | Independent |
+| `ops.StringJoin` | `array_to_string(ARRAY[e1, e2, ...], sep)` | `concat_ws` 501; `concat` 100-arg cap; 400-term `||` exceeds stack depth. |
+| `ops.HashBytes` (`sha256`) | `sha256(CAST(arg AS bytea))` (+ client-side hex in `to_pyarrow_batches`) | No SQL hex or `convert_to`; `CAST(text AS bytea)` is UTF-8. |
+| `ops.Count` (`decimal`, `json`) | `count(CAST(arg AS text))` | `count(numeric)` and `count(jsonb)` return 501. |
+| `ops.StandardDev` (`sample`) | `CASE WHEN count(CAST(x AS text)) > 1 THEN sqrt(CAST(GREATEST((sum(x::numeric * x::numeric) - sum(x::numeric)*sum(x::numeric)/count(CAST(x AS text))) / (count(CAST(x AS text)) - 1), 0) AS double precision)) ELSE NULL END` | All `stddev*`/`var*` aggregates return 501; `numeric` intermediates avoid cancellation; `CASE` preserves `NULL` for n<=1. |
+| `ops.Cast` (`date -> timestamp`) | `CAST(CAST(arg AS text) || ' 00:00:00+00:00' AS timestamptz)` | Bare `CAST(date AS timestamptz)` uses `America/Los_Angeles`. |
+| `ops.Cast` (`timestamp -> date`) | `spanner.date(arg, 'UTC')` | Bare `CAST(timestamptz AS date)` uses `America/Los_Angeles`. |
+| `ops.Cast` (`* -> timestamp`) | `CAST(arg AS timestamptz)` (no-op if already `timestamp`; reject non-UTC tz) | Spanner PG has no `timestamp without time zone`. |
+| `ops.Cast` (`decimal -> string`) | `CASE WHEN strpos(CAST(x AS text), '.') > 0 THEN rtrim(rtrim(CAST(x AS text), '0'), '.') ELSE CAST(x AS text) END` | `trim_scale` 501; `CAST(numeric AS text)` retains trailing fractional zeros. |
+| `ops.ExtractEpochSeconds` | `date`: `(arg - DATE '1970-01-01') * 86400`; `timestamp`: `CAST(EXTRACT(EPOCH FROM date_trunc('second', arg)) AS bigint)` | `date_trunc('second', date)` shifts by `America/Los_Angeles`; date subtraction is UTC-exact across `0001`–`9999`. |
+| `ops.Strftime` | `date` (`%Y-%m-%d`): `to_char(arg, 'YYYY-MM-DD')`; `timestamp` (`%Y-%m-%d %H:%M:%S`): `CAST(spanner.date(arg, 'UTC') AS text)` + UTC `HH:MM:SS` from `EXTRACT(EPOCH FROM arg)` | `to_char(timestamptz, ...)` uses `America/Los_Angeles` and `AT TIME ZONE` returns 501. |
+| `ops.TableColumn` | Omit `AT TIME ZONE` clause on `timestamptz` columns | `timezone(text, timestamptz)` returns 501. |
+| `ops.RandomScalar` | `gen_random_uuid()` | `random()` 501; `gen_random_uuid()` works in `ORDER BY ... LIMIT N` on tables and subqueries. |
+| `ops.RStrip` | `rtrim(arg, ' \t\n\r\x0b\x0c')` | Consistent whitespace stripping across engines. |
+| `RawSQL`, `BinaryLength`, `PaddedCharLength` | `sa.literal_column(f"({sql})")`, `length(arg)`, `char_length(arg)` | Standard DVT addon operations (no padded `CHAR` type in Spanner PG). |
 
-### 8.3 Asks for the 1702 owner (cheap now, saves rework later)
+---
 
-1. Implement Spanner `to_pyarrow` from **`result.fields` types** (explicit Arrow schema), not `pa.array()` inference. That way a `PG_NUMERIC` / `PG_JSONB` `type_annotation` can be honoured by adding a mapping entry later.
-2. Keep the fetch → Arrow conversion in a **standalone helper** (not inlined in `Backend`) so the PG backend can reuse it without a refactor.
-3. Add `tests/system/data_sources/test_spanner.py` to 1702's verification runs (`SpannerCursor` has no `fetchmany()` today).
+## 5. Implementation phases
 
-### 8.4 If 1702 is slow: suggested triggers and fallback
+```mermaid
+flowchart LR
+  P1["Phase 1: Foundation<br/>Shared native Spanner helpers<br/>Annotation-aware datatypes<br/>PG_NUMERIC Arrow fetch"]
+  P2["Phase 2: Compiler & Backend<br/>SpannerPostgresCompiler + registry<br/>SQL-text unit tests<br/>SpannerPostgresBackend + routing<br/>DVT client.name plumbing"]
+  P3["Phase 3: Schema, Metadata & Column<br/>PG test DDL/DML in test DB<br/>test_spanner_pg.py: connections, query,<br/>find-tables, schema, custom-query, column"]
+  P4["Phase 4: Rows, Partitions & Docs<br/>Row validation parity (concat, comp-fields,<br/>hash, random rows, composite PK, UUID, wide)<br/>Target-only partitions<br/>docs/connections.md & limitations.md"]
+  P1 --> P2 --> P3 --> P4
+```
 
-**Triggers to revisit:** 1702 not merged by an agreed date, a customer escalation on #1725, or 1702's scope growing further (e.g. combiner capture tooling or Ibis upgrade work getting folded in).
-
-**Fallback:** build `SpannerPostgresBackend` by **subclassing / reusing the current GoogleSQL Spanner `execute()` → pandas path**, and ship schema, find-tables, query and column validation. Row validation stays out of scope.
-
-| Cost of the fallback | Who pays |
-|---|---|
-| Column-validation test expectations re-baselined after 1702 | This feature, small |
-| 1702 must carry one more backend in its Spanner `to_pyarrow` change | 1702. Close to free if the PG backend inherits the GoogleSQL fetch path instead of overriding it |
-| Possible conflicts in `ibis_cloud_spanner/__init__.py` | Whoever merges second. Kept small by not doing the mixin refactor in the fallback |
-
-> [!TIP]
-> Because the fallback **inherits** rather than refactors the GoogleSQL backend, switching to it later is cheap. That's why the "blocked" decision is low-risk: the work done now (spikes, compiler, tests) is identical under both paths.
-
-### 8.5 Updated phase list
-
-| # | Phase | When | Exit criteria |
+| # | Phase | Scope | Exit criteria |
 |---|---|---|---|
-| 0 | Quick-win PRs (clear error is #1877; FLOAT32 is #1875, tracked separately) + spikes | Now | #1877 clear-error PR merged, with unit tests that mock `database_dialect` (`POSTGRESQL` → error, `GOOGLE_STANDARD_SQL` → OK, `PermissionDenied` → OK). Spike results written up in this doc: go/no-go on compile-only Alchemy (including the sqlglot dialect-name check, §5.2); detection method chosen, tested with `roles/spanner.databaseReader`-only credentials; row-hash design chosen (SQL hex or client-side hex) |
-| 1 | Compiler/registry deltas + SQL-text unit tests, test DDL (new files on this branch) | Now, after the compile-only go/no-go | One SQL-text unit test per registry delta in §7.2, green under `pytest tests/unit`. No changes to existing files except test registration. Test DDL applied to the Spanner PG test database, with its env vars documented |
-| — | **1702 merged** (includes GoogleSQL Spanner `to_pyarrow`) | — | — |
-| 2 | Rebase. Pull out the shared native fetch/metadata helpers. Annotation-aware types | After 1702 | `tests/system/data_sources/test_spanner.py` and unit tests green with no behaviour change. Unit tests for the `PG_NUMERIC` / `PG_JSONB` type mapping. The §5.5 numeric comparison rule decided |
-| 3 | `SpannerPostgresBackend` + dialect routing. Schema, find-tables, query, custom-query types, column validation | After 1702 | `test_spanner_pg.py` schema, column, find-tables, query and custom-query-type tests green on the Arrow path. Every `client.name == "spanner"` branch reviewed for a `spanner_postgres` case. Connection docs updated (same `Spanner` connection, dialect auto-detected) |
-| 4 | Row validation (concat, comparison-fields, random rows), row hash, generate-table-partitions | After 1702 | `test_spanner_pg.py` at parity with `test_spanner.py`. Any limitation (e.g. bytea inside concat/hash with no SQL hex) documented in user docs |
+| **1** | Shared native helpers & `PG_NUMERIC` Arrow fetch | Extract shared native Spanner client/snapshot/metadata/`to_pyarrow` helpers from `ibis_cloud_spanner`, reuse `self.database_name` everywhere, and replace Admin API `Table.schema` calls with `SELECT * FROM ... LIMIT 0`. Add `TypeAnnotationCode.PG_NUMERIC` support to `datatypes.py` (`dt.Decimal()`, including arrays) and `to_pyarrow.py` (per-chunk decimal inference + `_unify_record_batches`). | `tests/unit/ibis_spanner/*` and `tests/system/data_sources/test_spanner.py` pass with no behaviour change for GoogleSQL. New unit tests cover `PG_NUMERIC` (scale >9, precision >38, multi-chunk unification, all-NULL, `ARRAY<PG_NUMERIC>`), `PG_JSONB`, and `PG_OID`. |
+| **2** | Compiler, `SpannerPostgresBackend` & dialect routing | Add `third_party/ibis/ibis_spanner_postgres/` with compile-only `SpannerPostgresCompiler` (returning bound SQL strings), all §4 registry deltas, PG `information_schema` metadata (`list_databases`, `list_tables`, `dvt_list_tables`, `get_schema`, `list_primary_key_columns`), client-side `HashBytes` hex in `to_pyarrow_batches()`, and `dvt_tuple_in_supported() -> True`. Route `spanner_connect()` on `SPANNER_DIALECT_QUERY`. Update `clients.py`, `random_row_builder.py`, and `operations.py`. | One SQL-text unit test per delta in §4 (including `test_compiler_matrix.py`), routing unit tests in `test_init.py` (replacing the old `POSTGRESQL -> error` test), `clients.py` unit tests, and `HashBytes` client-side hex unit tests all pass under `pytest tests/unit`. |
+| **3** | Test DB DDL/DML + Schema, Metadata, Custom-Query & Column tests | Add PG DDL/DML mirroring `ibis_cloud_spanner/tests/` (plus `dvt_core_types_vw` and `dvt_spg_types`) to `pso_data_validator_pg`. Create `tests/system/data_sources/test_spanner_pg.py` covering `connections add/test`, `query`, `find-tables` (tables + views, named schemas), schema validation (`NOT NULL`, reserved words, bools, `--allow-list` for `decimal`), custom-query column validation, and column validation (`count`, `sum`, `min`, `max`, `avg`, `std`, `DATE`/`TIMESTAMP`, `UUID`, large decimals, tricky dates, pangrams). | All Phase 3 tests pass via `nox -s integration_spanner_pg` against `pso_data_validator_pg` (including cross-engine tests against BigQuery). |
+| **4** | Row validation parity, partitions & user docs | Add row validation tests to `test_spanner_pg.py`: `--concat`, `--comparison-fields`, `--hash` (Spanner PG and BigQuery), auto-PKs, `--use-random-row`, composite and high-volume composite PKs, `UUID`, large decimals, tricky dates/strings, pangrams, `dvt_many_cols` (400 cols), custom-query row, and `--dry-run`. Verify `generate-table-partitions` with Spanner PG as target. Update `docs/connections.md` and `docs/limitations.md`. | `test_spanner_pg.py` matches `test_spanner.py` parity (with documented §6 exceptions). `black`, `flake8`, and `pytest tests/unit` pass. |
+
+---
+
+## 6. Known limitations to document
+
+Update `docs/connections.md` (existing `Spanner` connection supports both GoogleSQL and PostgreSQL dialects via auto-detection) and `docs/limitations.md`:
+
+- **`bytea` in `--concat` / `--hash` and binary primary keys:** Spanner PG has no SQL hex encoding function (`encode`, `to_hex`). Row `--hash` over non-binary columns works via client-side hex, and `--comparison-fields` compares `bytea` directly, but `bytea` columns inside `--concat`/`--hash` and binary PKs in random-row sampling are unsupported.
+- **`PG_NUMERIC` Arrow limits:** `NaN` values and decimals exceeding 76 total digits (`pa.decimal256`) cannot be represented as Arrow decimals.
+- **No `ROW_NUMBER()` window function:** Like GoogleSQL Spanner, Spanner PG cannot be the source table in `generate-table-partitions` (use it as the target instead).
+- **Custom-query SQL restrictions:** Spanner PG rejects `WITH` inside subqueries and `VALUES` in `FROM`, so custom queries using top-level CTEs or `VALUES` cannot be wrapped as subqueries by DVT.
+- **Timestamp precision:** Matches GoogleSQL Spanner—nanosecond values are compared at microsecond precision.
+
+---
+
+## 7. Decision record (options considered & prototype learnings)
+
+| Option | Verdict | Why |
+|---|---|---|
+| **Native `google-cloud-spanner` + dialect auto-detection (chosen)** | **Selected** | Zero sidecar (works on Cloud Run/Functions/containers), fixes #1725 on the existing `Spanner` connection, avoids `pg_catalog` / `format_type()` reflection hacks, shares native fetch/metadata with GoogleSQL Spanner, and limits future Ibis 9/10 sqlglot porting to the compiler module alone. |
+| **PGAdapter sidecar + `psycopg2` (`spangres-experiment` prototype)** | Dropped | Requires users and CI to run a Java/Docker sidecar, introduces a second `SpannerPostgres` connection type, relies on SQLAlchemy `dialect.py` reflection workarounds that vanish in Ibis 9+, and still hits the same Spanner PG SQL gaps. |
+| **`spanner_dbapi` as SQLAlchemy driver** | Rejected | Installed `spanner_dbapi` has no PG dialect awareness and rewrites parameters to GoogleSQL `@a0`. |
+| **`sqlalchemy-spanner`** | Rejected | GoogleSQL only. |
+
+**Carried over from `spangres-experiment` (fixed as needed):** `count(numeric)` / `count(jsonb)` text casts, omitting `AT TIME ZONE`, forcing `timestamptz` casts, `dvt_spg_types` test table idea, and `test_spanner_pg.py` structure.
+**Dropped from `spangres-experiment`:** PGAdapter, `psycopg2` dialect registration, `dialect.py`, OID map, `StaticPool`/`SET TIMEZONE`, `SpannerPostgres` connection type/CLI/docs, prototype `_string_join` (dropped table aliases and ignored separator), and `numeric(38,9)` hard-coding.
