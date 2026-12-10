@@ -76,3 +76,59 @@ def test_run_validation_exception_handling(mock_data_validation):
         in str(exc_info.value)
     )
     assert isinstance(exc_info.value.__cause__, ValueError)
+
+
+def _config_managers(*tables):
+    managers = []
+    for table in tables:
+        manager = mock.Mock()
+        manager.full_source_table = table
+        managers.append(manager)
+    return managers
+
+
+def _run_args(continue_on_error=False):
+    return mock.Mock(dry_run=False, verbose=False, continue_on_error=continue_on_error)
+
+
+@mock.patch("data_validation.validation_runner.run_validation")
+def test_run_validations_stops_at_first_error_by_default(mock_run_validation):
+    managers = _config_managers("s.t1", "s.t2", "s.t3")
+    mock_run_validation.side_effect = [None, ValueError("boom"), None]
+
+    with pytest.raises(ValueError, match="boom"):
+        validation_runner.run_validations(_run_args(), managers)
+
+    assert mock_run_validation.call_count == 2
+
+
+@mock.patch("data_validation.validation_runner.run_validation")
+def test_run_validations_continue_on_error_runs_all_and_reports_failures(
+    mock_run_validation, caplog
+):
+    managers = _config_managers("s.t1", "s.t2", None, "s.t4")
+    mock_run_validation.side_effect = [
+        None,
+        exceptions.ValidationException("Validation failed for table 's.t2': boom"),
+        ValueError("custom query error"),
+        None,
+    ]
+
+    with pytest.raises(exceptions.ValidationException) as exc_info:
+        validation_runner.run_validations(_run_args(continue_on_error=True), managers)
+
+    assert mock_run_validation.call_count == 4
+    assert str(exc_info.value) == "2 of 4 validations failed: s.t2, validation 3"
+    assert any(
+        "Validation failed for table 's.t2': boom" in message
+        for message in caplog.messages
+    )
+
+
+@mock.patch("data_validation.validation_runner.run_validation")
+def test_run_validations_continue_on_error_without_failures(mock_run_validation):
+    managers = _config_managers("s.t1", "s.t2")
+
+    validation_runner.run_validations(_run_args(continue_on_error=True), managers)
+
+    assert mock_run_validation.call_count == 2

@@ -537,6 +537,32 @@ For example, this flag can be used as follows:
     "target_query": "SELECT `hash__all`, `station_id`\nFROM ..."
 }
 ```
+
+#### Continue on Error
+
+By default, when a `validate` command covers multiple tables (for example, `-tbls` with a list of tables or the
+output of `find-tables`), the first validation that raises an execution exception stops the run and the remaining
+tables are not validated. The `--continue-on-error` flag logs the exception and continues with the next table. After
+all tables have been attempted, DVT raises a single exception listing the validations that failed, so the command
+still exits non-zero. The same flag is available on `configs run`, where it applies to the validations within each
+YAML file.
+
+On `validate`, `--continue-on-error` must be passed before the validation type (`column`, `row`, `schema`, or
+`custom-query`), for example:
+
+```shell
+data-validation validate --continue-on-error column \
+  -sc my_ora_conn \
+  -tc my_pg_conn \
+  -tbls="$(data-validation find-tables -sc=my_ora_conn -tc=my_pg_conn --allowed-schemas my_schema)" \
+  --count="*"
+```
+
+Notes:
+* `--continue-on-error` applies only while executing validations (after validation configurations have been built
+  for all tables). The flag has no effect when generating runtime configuration or config files.
+* A reported validation status of `fail` is not an exception, so it never stops a run with or without this flag.
+
 #### Random Row Validation
 Data Validation Tool supports validating a subset of random rows across two tables. We recommend that this feature be used for fewer than 10,000 rows with a single primary key and fewer than 1,000 rows with composite primary keys. Please review the [Random Row Validation](docs/random_row_validation.md) page for more details.
 
@@ -571,6 +597,8 @@ data-validation
   [--concurrency N]     Maximum YAML files to run concurrently with --config-dir (1-128). Defaults to 1 (serial).
                         Values greater than 1 cannot be used with --kube-completions or without --config-dir.
   [--dry-run or -dr]    If this flag is present, prints the source and target SQL generated in lieu of running the validation.
+  [--continue-on-error] If a validation in a YAML file raises an exception, log it and continue with the
+                        remaining validations in that file. See *Continue on Error* section
   [--kube-completions or -kc]
                         Use with --config-dir to indicate usage in Kubernetes or Cloud Run indexed job mode.
                         See *Scaling DVT* section
