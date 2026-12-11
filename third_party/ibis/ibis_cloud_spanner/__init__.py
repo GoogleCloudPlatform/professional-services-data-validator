@@ -15,30 +15,33 @@
 import re
 from typing import Any, Mapping, Optional, Tuple
 
-from google.api_core import client_options
+from google.api_core import exceptions as api_exceptions
 import ibis.expr.schema as sch
 import ibis.expr.types as ir
 from google.cloud import spanner
 from google.cloud.spanner_v1 import param_types
 from ibis.backends.base.sql import BaseSQLBackend
 
-from third_party.ibis.ibis_cloud_spanner.datatypes import (
-    dtype_from_spanner_field,
-    schema_from_spanner,
-)
 from third_party.ibis.ibis_cloud_spanner.compiler import SpannerCompiler
 from third_party.ibis.ibis_cloud_spanner.client import SpannerCursor
-from third_party.ibis.ibis_cloud_spanner.to_pandas import pandas_df
-from third_party.ibis.ibis_cloud_spanner.to_pyarrow import (
-    DEFAULT_CHUNK_SIZE,
-    record_batches_from_result,
-)
 
-SPANNER_DIALECT_QUERY = (
-    "SELECT option_value FROM information_schema.database_options"
-    " WHERE option_name = 'database_dialect'"
+# SPANNER_DIALECT_QUERY is not used here, it is imported from this module by tests.
+from third_party.ibis.ibis_cloud_spanner.native import (  # noqa: F401
+    SPANNER_DIALECT_POSTGRESQL,
+    SPANNER_DIALECT_QUERY,
+    create_spanner_handles,
+    detect_database_dialect,
+    execute_to_pyarrow_batches,
+    schema_from_query,
 )
-SPANNER_DIALECT_POSTGRESQL = "POSTGRESQL"
+from third_party.ibis.ibis_cloud_spanner.to_pandas import pandas_df
+from third_party.ibis.ibis_cloud_spanner.to_pyarrow import DEFAULT_CHUNK_SIZE
+
+# The schema of a table comes from the field metadata of a query that returns no rows.
+# Table.schema and Table.exists() in google-cloud-spanner are not used because they read
+# Database.database_dialect, which calls the Admin API. The table name is quoted the same
+# way Table.schema quotes it.
+SPANNER_TABLE_SCHEMA_QUERY = "SELECT * FROM `{}` LIMIT 0"
 # The table's Spanner type metadata has no nullability, so NOT NULL columns come from here.
 # Spanner resolves table names case insensitively but information_schema stores them as
 # created, so the name is compared in lower case.
@@ -86,17 +89,32 @@ class Backend(BaseSQLBackend):
         project_id: str = None,
         credentials=None,
         api_endpoint: str = None,
+        client=None,
+        instance=None,
+        database=None,
     ) -> None:
+        """Connect to a Spanner database.
 
-        options = None
-        if api_endpoint:
-            options = client_options.ClientOptions(api_endpoint=api_endpoint)
+        Args:
+            client, instance, database: Optional handles already opened with
+                create_spanner_handles(), pass all three or none. When omitted they are
+                created from the other arguments.
+        """
+        handles = (client, instance, database)
+        if all(handle is None for handle in handles):
+            handles = create_spanner_handles(
+                instance_id,
+                database_id,
+                project_id=project_id,
+                credentials=credentials,
+                api_endpoint=api_endpoint,
+            )
+        elif any(handle is None for handle in handles):
+            raise ValueError(
+                "client, instance and database must be passed together or not at all"
+            )
 
-        self.client = spanner.Client(
-            project=project_id, credentials=credentials, client_options=options
-        )
-        self.instance = self.client.instance(instance_id)
-        self.database_name = self.instance.database(database_id)
+        self.client, self.instance, self.database_name = handles
         (
             self.data_instance,
             self.dataset,
@@ -107,16 +125,8 @@ class Backend(BaseSQLBackend):
         """Raise a clear exception if the database is not a GoogleSQL dialect database.
 
         The Spanner backend generates GoogleSQL, it does not support PostgreSQL dialect databases.
-
-        The dialect is read with a data query rather than Database.database_dialect because
-        that property calls Database.reload() which makes two Admin API calls (GetDatabaseDdl
-        and GetDatabase). Those calls consume Admin API quota and require extra permissions.
-        The query below is valid in both GoogleSQL and PostgreSQL dialects.
         """
-        with self.database_name.snapshot() as snapshot:
-            rows = list(snapshot.execute_sql(SPANNER_DIALECT_QUERY))
-        dialect = rows[0][0] if rows else None
-        if dialect == SPANNER_DIALECT_POSTGRESQL:
+        if detect_database_dialect(self.database_name) == SPANNER_DIALECT_POSTGRESQL:
             raise NotImplementedError(
                 f"Spanner database {self.database_name.database_id} uses the PostgreSQL dialect "
                 "which is not supported, only GoogleSQL dialect databases are supported"
@@ -146,22 +156,19 @@ class Backend(BaseSQLBackend):
         t = super().table(name, database=database)
         return t
 
+    def _database_handle(self, database: Optional[str] = None):
+        """Return the Database for a Spanner database id, defaults to the connected database.
+
+        The Database created at connect time is reused when possible. Database objects own a
+        session pool and a multiplexed session (with a maintenance thread), creating one per
+        call adds a CreateSession RPC and leaks both.
+        """
+        if not database or database == self.database_name.database_id:
+            return self.database_name
+        return self.instance.database(database)
+
     def _get_schema_using_query(self, query):
-        db = self.instance.database(self.dataset_id)
-
-        with db.snapshot() as snapshot:
-            result = snapshot.execute_sql(query)
-
-            # Materialize data for one row so result.fields gets populated
-            data = []
-            for row in result:
-                data.append(row)
-                break
-
-            fields = {
-                col.name: dtype_from_spanner_field(col.type_) for col in result.fields
-            }
-        return sch.Schema(fields)
+        return schema_from_query(self.database_name, query)
 
     def _get_table_schema(self, qualified_name):
         table = qualified_name
@@ -191,15 +198,7 @@ class Backend(BaseSQLBackend):
             database: The Spanner database id to query, defaults to the connected database.
                 find-tables passes each name from list_databases() which are database ids.
         """
-        # Reuse the Database created at connect time when possible. Database objects own a
-        # session pool and a multiplexed session (with a maintenance thread), creating one
-        # per call adds a CreateSession RPC and a lingering thread.
-        db = (
-            self.database_name
-            if not database or database == self.database_name.database_id
-            else self.instance.database(database)
-        )
-        with db.snapshot() as snapshot:
+        with self._database_handle(database).snapshot() as snapshot:
             tables = [row[0] for row in snapshot.execute_sql(query)]
 
         if like:
@@ -223,20 +222,22 @@ class Backend(BaseSQLBackend):
         )
 
     def exists_table(self, name, database=None):
-
-        if database is None:
-            database = self.dataset_id
-
-        db_value = self.instance.database(database)
-        result = db_value.table(name).exists()
-        return result
+        """Return True if a table or view can be queried by this name."""
+        try:
+            schema_from_query(
+                self._database_handle(database),
+                SPANNER_TABLE_SCHEMA_QUERY.format(name),
+            )
+        except (api_exceptions.InvalidArgument, api_exceptions.NotFound):
+            # Spanner rejects a query on a table that does not exist as an invalid argument.
+            return False
+        return True
 
     def get_schema(self, table_id, database=None):
-        if database is None:
-            database = self.dataset_id
-        db_value = self.instance.database(database)
-        spanner_table = db_value.table(table_id)
-        schema = schema_from_spanner(spanner_table.schema)
+        db_value = self._database_handle(database)
+        schema = schema_from_query(
+            db_value, SPANNER_TABLE_SCHEMA_QUERY.format(table_id)
+        )
         with db_value.snapshot() as snapshot:
             not_null = {
                 row[0]
@@ -267,9 +268,8 @@ class Backend(BaseSQLBackend):
         self._log(sql)
 
         self._register_in_memory_tables(expr)
-        db = self.instance.database(self.dataset_id)
 
-        with db.snapshot() as snapshot:
+        with self.database_name.snapshot() as snapshot:
             result = pandas_df.to_pandas(snapshot, sql, query_parameters=None)
 
         return result
@@ -286,12 +286,9 @@ class Backend(BaseSQLBackend):
         """Execute expression and return a RecordBatchReader of the results.
 
         Overrides the generic SQL backend version which needs a DB-API cursor with
-        fetchmany(). Column types come from the Spanner result's field types rather than
-        being inferred by PyArrow, see to_pyarrow.py. All batches are built inside the
-        snapshot because Spanner results are streamed lazily and must be read while the
-        snapshot is open. DVT's to_pyarrow() reads every batch anyway.
+        fetchmany(). All batches are built before this returns, see
+        execute_to_pyarrow_batches(). DVT's to_pyarrow() reads every batch anyway.
         """
-        pa = self._import_pyarrow()
         table_expr = expr.as_table()
         query_ast = self.compiler.to_ast_ensure_limit(table_expr, limit, params=params)
         sql = query_ast.compile()
@@ -299,27 +296,20 @@ class Backend(BaseSQLBackend):
 
         self._register_in_memory_tables(expr)
 
-        # Reuse the Database created at connect time. Database objects own a session pool and
-        # a multiplexed session (with a maintenance thread), creating one per query leaks both.
-        with self.database_name.snapshot() as snapshot:
-            schema, batches = record_batches_from_result(
-                snapshot.execute_sql(sql), chunk_size=chunk_size
-            )
-
-        if schema is None:
-            schema = table_expr.schema().to_pyarrow()
-        return pa.ipc.RecordBatchReader.from_batches(schema, batches)
+        return execute_to_pyarrow_batches(
+            self.database_name,
+            sql,
+            fallback_schema=table_expr.schema().to_pyarrow(),
+            chunk_size=chunk_size,
+        )
 
     def _execute(self, stmt, results=True, query_parameters=None):
-        db = self.instance.database(self.dataset_id)
-
-        with db.snapshot() as snapshot:
+        with self.database_name.snapshot() as snapshot:
             data_qry = pandas_df.to_pandas(snapshot, stmt, query_parameters)
         return data_qry
 
     def raw_sql(self, query: str, results=False, params=None):
-        db = self.instance.database(self.dataset_id)
-        with db.snapshot() as snapshot:
+        with self.database_name.snapshot() as snapshot:
             result = snapshot.execute_sql(query)
 
         return SpannerCursor(result)

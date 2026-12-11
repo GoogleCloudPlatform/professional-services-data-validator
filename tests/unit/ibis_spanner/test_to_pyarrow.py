@@ -320,6 +320,20 @@ def test_record_batches_from_result_unsupported_type():
         )
 
 
+def test_record_batches_from_result_googlesql_numeric_is_not_inferred():
+    """GoogleSQL NUMERIC keeps its fixed type whatever the values are."""
+    schema, batches = record_batches_from_result(
+        _FakeResult(
+            [_field("col_numeric", TypeCode.NUMERIC)],
+            [[decimal.Decimal("1.5")], [decimal.Decimal("2")]],
+        ),
+        chunk_size=1,
+    )
+
+    assert schema.field("col_numeric").type == pyarrow.decimal128(38, 9)
+    assert all(batch.schema == schema for batch in batches)
+
+
 IBIS_SCHEMA = [
     ("col_bool", "boolean"),
     ("col_int64", "int64"),

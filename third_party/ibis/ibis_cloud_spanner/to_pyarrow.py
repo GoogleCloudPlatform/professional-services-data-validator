@@ -20,14 +20,21 @@ Spanner result's field types. This matters because:
   - BYTES values are returned as base64 text and must be decoded.
   - JSON values are returned as JsonObject (a dict) and must be serialized to strings.
   - NUMERIC precision, and the type of all-NULL columns, would otherwise be guessed per batch.
+
+PostgreSQL dialect NUMERIC (PG_NUMERIC) is the exception. It has no fixed precision and
+scale, so its Arrow decimal type is inferred from the values in each chunk and the chunks
+are then unified to one type.
 """
 
 import base64
 import itertools
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Iterator, List, Optional, Tuple
 
 import pyarrow as pa
 from google.cloud.spanner_v1.types import Type, TypeCode
+
+from third_party.ibis.ibis_cloud_spanner.datatypes import is_pg_numeric
+from third_party.ibis.ibis_pyarrow.execution import _unify_record_batches
 
 # TIMESTAMP is microseconds: Arrow nanosecond timestamps cannot hold Spanner's full
 # range (years 0001 to 9999), sub-microsecond digits are dropped.
@@ -44,6 +51,8 @@ _SCALAR_ARROW_TYPES = {
     TypeCode.JSON: pa.string(),
     TypeCode.UUID: pa.string(),
 }
+# decimal256, the widest Arrow decimal.
+_MAX_ARROW_DECIMAL_PRECISION = 76
 
 
 def _type_code(field_type: Type) -> TypeCode:
@@ -55,7 +64,11 @@ def _type_code(field_type: Type) -> TypeCode:
 
 
 def arrow_type_from_spanner_field(field_type: Type) -> pa.DataType:
-    """Return the Arrow type for a Spanner field type."""
+    """Return the Arrow type for a Spanner field type.
+
+    For PG_NUMERIC this is only the type used when a column has no values to infer the
+    decimal type from, see _pg_numeric_arrow_array().
+    """
     typ = _type_code(field_type)
     if typ == TypeCode.ARRAY:
         return pa.list_(arrow_type_from_spanner_field(field_type.array_element_type))
@@ -93,6 +106,110 @@ def _to_arrow_array(
     return pa.array(values, type=arrow_type)
 
 
+def _is_pg_numeric_column(field_type: Type) -> bool:
+    """Return True for PG_NUMERIC and ARRAY<PG_NUMERIC> field types."""
+    if _type_code(field_type) == TypeCode.ARRAY:
+        return _is_pg_numeric_column(field_type.array_element_type)
+    return is_pg_numeric(field_type)
+
+
+def _flatten(values: tuple) -> Iterator:
+    """Yield the non-NULL values of a column, including the elements of array values."""
+    for value in values:
+        if isinstance(value, list):
+            yield from _flatten(value)
+        elif value is not None:
+            yield value
+
+
+def _pg_numeric_arrow_array(values: tuple, name: str) -> pa.Array:
+    """Return an Arrow array of PG_NUMERIC or ARRAY<PG_NUMERIC> values.
+
+    PyArrow infers the smallest decimal type that holds every value. With no values to
+    infer from the type is null (or a list of null), see _unify_pg_numeric_batches().
+
+    Raises:
+        ValueError: If a value cannot be represented as an Arrow decimal.
+    """
+    try:
+        return pa.array(values)
+    except (pa.ArrowInvalid, TypeError) as exc:
+        if any(not value.is_finite() for value in _flatten(values)):
+            reason = "contains NaN"
+        else:
+            reason = f"needs more than {_MAX_ARROW_DECIMAL_PRECISION} digits"
+        raise ValueError(
+            f"Spanner PostgreSQL NUMERIC column {name} {reason},"
+            " which cannot be represented as an Arrow decimal"
+        ) from exc
+
+
+def _decimal_type(arrow_type: pa.DataType) -> Optional[pa.DataType]:
+    """Return the decimal type inferred for a PG_NUMERIC column, None if it had no values."""
+    if pa.types.is_list(arrow_type):
+        arrow_type = arrow_type.value_type
+    return arrow_type if pa.types.is_decimal(arrow_type) else None
+
+
+def _unify_pg_numeric_batches(
+    batches: List[pa.RecordBatch], default_schema: pa.Schema, pg_numeric: List[bool]
+) -> Tuple[pa.Schema, List[pa.RecordBatch]]:
+    """Give the PG_NUMERIC columns of every batch the same Arrow decimal type.
+
+    Args:
+        batches: Record batches whose PG_NUMERIC columns have types inferred per batch.
+        default_schema: The schema from arrow_type_from_spanner_field(), a PG_NUMERIC
+            column takes its type from here if it has no values in any batch.
+        pg_numeric: Whether each column is PG_NUMERIC or ARRAY<PG_NUMERIC>.
+
+    Raises:
+        ValueError: If the values of a column do not fit in one Arrow decimal type.
+    """
+    pg_numeric_columns = [i for i, is_pg in enumerate(pg_numeric) if is_pg]
+    for i in pg_numeric_columns:
+        decimal_types = [
+            decimal_type
+            for decimal_type in (_decimal_type(b.schema.field(i).type) for b in batches)
+            if decimal_type is not None
+        ]
+        if not decimal_types:
+            continue
+        # Enough digits for the largest integer part and the largest scale.
+        precision = max(t.precision - t.scale for t in decimal_types) + max(
+            t.scale for t in decimal_types
+        )
+        if precision > _MAX_ARROW_DECIMAL_PRECISION:
+            raise ValueError(
+                f"Spanner PostgreSQL NUMERIC column {default_schema.field(i).name} needs"
+                f" more than {_MAX_ARROW_DECIMAL_PRECISION} digits,"
+                " which cannot be represented as an Arrow decimal"
+            )
+
+    schema, batches = _unify_record_batches(batches)
+
+    no_values = [
+        i for i in pg_numeric_columns if _decimal_type(schema.field(i).type) is None
+    ]
+    if no_values:
+        schema = pa.schema(
+            [
+                default_schema.field(i) if i in no_values else field
+                for i, field in enumerate(schema)
+            ]
+        )
+        batches = [
+            pa.RecordBatch.from_arrays(
+                [
+                    column.cast(schema.field(i).type) if i in no_values else column
+                    for i, column in enumerate(batch.columns)
+                ],
+                schema=schema,
+            )
+            for batch in batches
+        ]
+    return schema, batches
+
+
 # Rows per record batch. The temporary Python objects for a chunk are several times the size of
 # the Arrow data (measured peak for 1M narrow rows: 320 MiB at 1,000,000 rows per chunk, 16 MiB
 # at 50,000), and smaller chunks were no slower. pa.string() and pa.binary() have 32-bit offsets,
@@ -102,13 +219,25 @@ DEFAULT_CHUNK_SIZE = 50_000
 
 
 def _record_batch_from_rows(
-    rows: list, schema: pa.Schema, converters: List[Optional[Callable]]
+    rows: list,
+    schema: pa.Schema,
+    converters: List[Optional[Callable]],
+    pg_numeric: List[bool],
 ) -> pa.RecordBatch:
     columns = zip(*rows)
     arrays = [
-        _to_arrow_array(values, field.type, converter)
-        for values, field, converter in zip(columns, schema, converters)
+        (
+            _pg_numeric_arrow_array(values, field.name)
+            if is_pg
+            else _to_arrow_array(values, field.type, converter)
+        )
+        for values, field, converter, is_pg in zip(
+            columns, schema, converters, pg_numeric
+        )
     ]
+    if any(pg_numeric):
+        # The types of PG_NUMERIC columns are inferred, so may differ from the schema.
+        return pa.RecordBatch.from_arrays(arrays, names=schema.names)
     return pa.RecordBatch.from_arrays(arrays, schema=schema)
 
 
@@ -126,6 +255,7 @@ def record_batches_from_result(
     rows = iter(result)
     schema = None
     converters = []
+    pg_numeric = []
     batches = []
     while True:
         chunk = list(itertools.islice(rows, chunk_size))
@@ -143,12 +273,15 @@ def record_batches_from_result(
                 ]
             )
             converters = [_value_converter(field.type_) for field in fields]
+            pg_numeric = [_is_pg_numeric_column(field.type_) for field in fields]
         if not chunk:
             break
-        batches.append(_record_batch_from_rows(chunk, schema, converters))
+        batches.append(_record_batch_from_rows(chunk, schema, converters, pg_numeric))
         last_chunk = len(chunk) < chunk_size
         # Free this chunk's rows before the next chunk is read.
         del chunk
         if last_chunk:
             break
+    if batches and any(pg_numeric):
+        schema, batches = _unify_pg_numeric_batches(batches, schema, pg_numeric)
     return schema, batches
