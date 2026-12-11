@@ -12,15 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import json
 import logging
-import warnings
 from concurrent.futures import ThreadPoolExecutor
 import uuid
 from typing import TYPE_CHECKING
 
 import ibis
-import pandas
 
 from data_validation import combiner, consts, metadata, util
 from data_validation.config_manager import ConfigManager
@@ -112,12 +109,7 @@ class DataValidation(object):
             util.timed_call("Random row filter", self._add_random_row_filter)
 
         # Run correct execution for the given validation type
-        if self.config_manager.validation_type == consts.ROW_VALIDATION:
-            grouped_fields = self.validation_builder.pop_grouped_fields()
-            result_df = self.execute_recursive_validation(
-                self.validation_builder, grouped_fields
-            )
-        elif self.config_manager.validation_type == consts.SCHEMA_VALIDATION:
+        if self.config_manager.validation_type == consts.SCHEMA_VALIDATION:
             """Perform only schema validation"""
             result_df = util.timed_call(
                 "Schema validation", self.schema_validator.execute
@@ -286,114 +278,6 @@ class DataValidation(object):
                 self.validation_builder.source_builder.add_filter_field(source_filter)
             if target_filter:
                 self.validation_builder.target_builder.add_filter_field(target_filter)
-
-    def query_too_large(self, rows_df, grouped_fields):
-        """Return bool to dictate if another level of recursion
-        would create a too large result set.
-
-        Rules to define too large are:
-            - If any grouped fields remain, return False.
-                (assumes user added logical sized groups)
-            - Else, if next group size is larger
-                than the limit, return True.
-            - Finally return False if no covered case occured.
-        """
-        if len(grouped_fields) > 1:
-            return False
-
-        try:
-            count_df = rows_df[
-                rows_df[consts.AGGREGATION_TYPE] == consts.CONFIG_TYPE_COUNT
-            ]
-            for row in count_df.to_dict(orient="row"):
-                recursive_query_size = max(
-                    float(row[consts.SOURCE_AGG_VALUE]),
-                    float(row[consts.TARGET_AGG_VALUE]),
-                )
-                if recursive_query_size > self.config_manager.max_recursive_query_size:
-                    logging.warning("Query result is too large for recursion: %s", row)
-                    return True
-        except Exception:
-            logging.warning("Recursive values could not be cast to float.")
-            return False
-
-        return False
-
-    def execute_recursive_validation(self, validation_builder, grouped_fields):
-        """Recursive execution for Row validations.
-
-        This method executes aggregate queries, such as sum-of-hashes, on the
-        source and target tables. Where they differ, add to the GROUP BY
-        clause recursively until the individual row differences can be
-        identified.
-        """
-        past_results = []
-        if len(grouped_fields) > 0:
-            validation_builder.add_query_group(grouped_fields[0])
-            result_df = self._execute_validation(validation_builder)
-
-            for grouped_key in result_df[consts.GROUP_BY_COLUMNS].unique():
-                # Validations are viewed separtely, but queried together.
-                # We must treat them as a single item which failed or succeeded.
-                group_suceeded = True
-                grouped_key_df = result_df[
-                    result_df[consts.GROUP_BY_COLUMNS] == grouped_key
-                ]
-
-                if self.query_too_large(grouped_key_df, grouped_fields):
-                    past_results.append(grouped_key_df)
-                    continue
-
-                for row in grouped_key_df.to_dict(orient="row"):
-                    if row[consts.SOURCE_AGG_VALUE] == row[consts.TARGET_AGG_VALUE]:
-                        continue
-                    else:
-                        group_suceeded = False
-                        break
-
-                if group_suceeded:
-                    past_results.append(grouped_key_df)
-                else:
-                    recursive_validation_builder = validation_builder.clone()
-                    self._add_recursive_validation_filter(
-                        recursive_validation_builder, row
-                    )
-                    past_results.append(
-                        self.execute_recursive_validation(
-                            recursive_validation_builder, grouped_fields[1:]
-                        )
-                    )
-        elif self.config_manager.primary_keys and len(grouped_fields) == 0:
-            past_results.append(self._execute_validation(validation_builder))
-
-        # elif self.config_manager.primary_keys:
-        #     validation_builder.add_config_query_groups(self.config_manager.primary_keys)
-        #     validation_builder.add_config_query_groups(grouped_fields)
-
-        else:
-            warnings.warn(
-                "WARNING: No Primary Keys Supplied in Row Validation", UserWarning
-            )
-            return None
-
-        return pandas.concat(past_results)
-
-    def _add_recursive_validation_filter(self, validation_builder, row):
-        """Return ValidationBuilder Configured for Next Recursive Search"""
-        group_by_columns = json.loads(row[consts.GROUP_BY_COLUMNS])
-        for alias, value in group_by_columns.items():
-            filter_field = {
-                consts.CONFIG_TYPE: consts.FILTER_TYPE_EQUALS,
-                consts.CONFIG_FILTER_SOURCE_COLUMN: validation_builder.get_grouped_alias_source_column(
-                    alias
-                ),
-                consts.CONFIG_FILTER_SOURCE_VALUE: value,
-                consts.CONFIG_FILTER_TARGET_COLUMN: validation_builder.get_grouped_alias_target_column(
-                    alias
-                ),
-                consts.CONFIG_FILTER_TARGET_VALUE: value,
-            }
-            validation_builder.add_filter(filter_field)
 
     def _execute_validation(self, validation_builder):
         """Execute Against a Supplied Validation Builder"""
