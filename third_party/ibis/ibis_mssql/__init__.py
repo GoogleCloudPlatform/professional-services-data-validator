@@ -92,7 +92,8 @@ class Backend(BaseAlchemyBackend):
 
     def _metadata(self, query):
         if query in self.list_tables():
-            query = f"SELECT * FROM [{query}]"
+            preparer = self.con.dialect.identifier_preparer
+            query = f"SELECT * FROM {preparer.quote_identifier(query)}"
 
         query = sa.text("EXEC sp_describe_first_result_set @tsql = :query").bindparams(
             query=query
@@ -139,7 +140,8 @@ class Backend(BaseAlchemyBackend):
 
         if database and table:
             # Properly quote and format the table name with schema
-            quoted_table = f"[{database}].[{table}]"
+            preparer = self.con.dialect.identifier_preparer
+            quoted_table = f"{preparer.quote_identifier(database)}.{preparer.quote_identifier(table)}"
             sql = f"SELECT TOP 1 * FROM {quoted_table}"
         elif query:
             sql = query

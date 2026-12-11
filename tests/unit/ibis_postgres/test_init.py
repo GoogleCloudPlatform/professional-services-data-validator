@@ -15,6 +15,7 @@
 from unittest import mock
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
 
 class PgColumn:
@@ -71,6 +72,7 @@ def test_raw_column_metadata_no_args(module_under_test):
 def test_raw_column_metadata_core_types(mock_begin, module_under_test):
     mock_begin().__enter__().exec_driver_sql().cursor.description = DVT_CORE_TYPES_CURS
     backend = module_under_test.PostgresBackend()
+    backend.con = mock.Mock(dialect=postgresql.dialect())
     raw_types = list(
         backend.raw_column_metadata(
             database="pso_data_validator", table="dvt_core_types"
@@ -78,6 +80,32 @@ def test_raw_column_metadata_core_types(mock_begin, module_under_test):
     )
     # Ensure we have 7 attributes.
     assert all(len(_) == 7 for _ in raw_types)
+
+
+@pytest.mark.parametrize(
+    "database,table,expected_source",
+    [
+        (
+            "pso_data_validator",
+            "dvt_core_types",
+            '"pso_data_validator"."dvt_core_types"',
+        ),
+        ("MySchema", "MyTable", '"MySchema"."MyTable"'),
+        ('my"schema', 'my"table', '"my""schema"."my""table"'),
+    ],
+)
+@mock.patch("third_party.ibis.ibis_postgres.client.PostgresBackend.begin")
+def test_raw_column_metadata_quotes_identifiers(
+    mock_begin, module_under_test, database, table, expected_source
+):
+    """Test that a double quote in a schema or table name is escaped."""
+    mock_execute = mock_begin().__enter__().exec_driver_sql
+    mock_execute().cursor.description = []
+    backend = module_under_test.PostgresBackend()
+    backend.con = mock.Mock(dialect=postgresql.dialect())
+    list(backend.raw_column_metadata(database=database, table=table))
+    executed_sql = [_.args[0] for _ in mock_execute.call_args_list if _.args]
+    assert executed_sql[0] == f"SELECT * FROM {expected_source} t0 LIMIT 0"
 
 
 @mock.patch("third_party.ibis.ibis_postgres.client.PostgresBackend.begin")

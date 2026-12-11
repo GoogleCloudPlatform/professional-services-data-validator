@@ -12,9 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from unittest import mock
+
 import ibis.expr.datatypes as dt
+import pytest
+from ibis.backends.snowflake import Backend as SnowflakeBackend
 from ibis.backends.snowflake.datatypes import SnowflakeType
 from snowflake.sqlalchemy import BINARY, NUMBER
+from snowflake.sqlalchemy.snowdialect import SnowflakeDialect
 
 import third_party.ibis.ibis_snowflake.datatypes  # noqa: F401
 
@@ -33,3 +38,28 @@ def test_snowflake_binary_maps_to_binary():
 
     assert isinstance(dtype, dt.Binary)
     assert not dtype.nullable
+
+
+@pytest.mark.parametrize(
+    "database,table,expected_source",
+    [
+        ("pso_data_validator", "dvt_core_types", "pso_data_validator.dvt_core_types"),
+        (
+            "dvt.pso_data_validator",
+            "dvt_core_types",
+            "dvt.pso_data_validator.dvt_core_types",
+        ),
+        ('my"schema', 'my"table', '"my""schema"."my""table"'),
+    ],
+)
+@mock.patch("third_party.ibis.ibis_snowflake.datatypes.SnowflakeBackend.begin")
+def test_list_primary_key_columns_quotes_identifiers(
+    mock_begin, database, table, expected_source
+):
+    """Test that names are only quoted when needed and that double quotes are escaped."""
+    mock_execute = mock_begin().__enter__().exec_driver_sql
+    mock_execute().cursor.fetchall.return_value = [(None, None, None, None, "ID")]
+    backend = SnowflakeBackend()
+    backend.con = mock.Mock(dialect=SnowflakeDialect())
+    assert backend.list_primary_key_columns(database, table) == ["ID"]
+    assert mock_execute.call_args.args[0] == f"SHOW PRIMARY KEYS IN {expected_source};"
