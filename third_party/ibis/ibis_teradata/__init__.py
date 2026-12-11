@@ -31,6 +31,11 @@ from third_party.ibis.ibis_teradata.datatypes import (
 )
 
 
+def _quote_identifier(name: str) -> str:
+    """Return name as a quoted identifier, doubling any double quote it contains."""
+    return '"{}"'.format(name.replace('"', '""'))
+
+
 class Backend(BaseSQLBackend):
     name = "teradata"
     compiler = TeradataCompiler
@@ -297,7 +302,7 @@ class Backend(BaseSQLBackend):
 
         assert (database and table) or query, "We should never receive all args=None"
         if database and table:
-            source = f'"{database}"."{table}"'.upper()
+            source = f"{_quote_identifier(database)}.{_quote_identifier(table)}".upper()
         elif query:
             source = f"({query})"
 

@@ -163,3 +163,24 @@ def test_raw_column_metadata_qry(mock_raw_sql, module_under_test):
     assert all(isinstance(_[1], str) for _ in raw_types)
     # Ensure we have 7 attributes.
     assert all(len(_) == 7 for _ in raw_types)
+
+
+@pytest.mark.skipif(not get_module_under_test(), reason="No Teradata driver")
+@pytest.mark.parametrize(
+    "database,table,expected_source",
+    [
+        ("udf", "dvt_core_types", '"UDF"."DVT_CORE_TYPES"'),
+        ('my"db', 'my"table', '"MY""DB"."MY""TABLE"'),
+    ],
+)
+@mock.patch("third_party.ibis.ibis_teradata.Backend.raw_sql")
+def test_raw_column_metadata_quotes_identifiers(
+    mock_raw_sql, module_under_test, database, table, expected_source
+):
+    """Test that a double quote in a database or table name is escaped."""
+    mock_raw_sql().description = []
+    mock_raw_sql().columntypename = []
+    backend = module_under_test.Backend()
+    backend.con = mock.Mock()
+    assert list(backend.raw_column_metadata(database=database, table=table)) == []
+    assert mock_raw_sql.call_args.args[0] == f"SELECT TOP 1 * FROM {expected_source} t0"
