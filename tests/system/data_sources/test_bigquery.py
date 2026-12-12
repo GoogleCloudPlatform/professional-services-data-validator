@@ -1207,6 +1207,32 @@ def test_generate_partitions(mock_conn, tmp_path: pathlib.Path):
     "data_validation.state_manager.StateManager.get_connection_config",
     return_value=BQ_CONN,
 )
+def test_generate_partitions_large_decimal_pk(mock_conn):
+    """Test generate partitions on BigQuery with a large decimal primary key."""
+    expected_filter = [
+        [
+            "`id` < BIGNUMERIC '323456789012345678901234567890'",
+            "`id` >= BIGNUMERIC '323456789012345678901234567890'",
+        ],
+        [
+            "`id` < BIGNUMERIC '323456789012345678901234567890'",
+            "`id` >= BIGNUMERIC '323456789012345678901234567890'",
+        ],
+    ]
+    partition_table_test(
+        expected_filter,
+        pk="id",
+        tables="pso_data_validator.dvt_large_decimals",
+        filters=None,
+        partition_num=2,
+        parts_per_file=2,
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    return_value=BQ_CONN,
+)
 def test_bigquery_dry_run(mock_conn, capsys):
     """Test BigQuery dry run mode and validate the generated SQL."""
     parser = cli_tools.configure_arg_parser()

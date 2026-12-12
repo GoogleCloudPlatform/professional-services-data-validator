@@ -19,15 +19,19 @@ import pytest
 import json
 import random
 import math
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+import decimal
 from unittest import mock
 
 import ibis
+import ibis.expr.datatypes as dt
 import pandas
+import pyarrow as pa
 
 from data_validation import cli_tools, consts, exceptions
 from data_validation.config_manager import ConfigManager
 from data_validation.partition_builder import PartitionBuilder
+from data_validation.query_builder.partition_row_builder import PartitionRowBuilder
 
 SOURCE_TABLE_FILE_PATH = "source_table_data.json"
 TARGET_TABLE_FILE_PATH = "target_table_data.json"
@@ -864,3 +868,247 @@ def test_get_partition_key_filters_too_few_rows(
     )
     with pytest.raises(exceptions.PartitionBuilderException, match=expected):
         builder._get_partition_key_filters()
+
+
+@mock.patch(
+    "data_validation.query_builder.partition_row_builder.clients.get_ibis_table"
+)
+def test_partition_row_builder_get_count_uses_pyarrow(mock_get_ibis_table):
+    """PartitionRowBuilder.get_count() fetches the row count with to_pyarrow()."""
+    table = ibis.table([("id", "int64")], name="test_table")
+    mock_get_ibis_table.return_value = table
+    mock_client = mock.Mock()
+    mock_client.to_pyarrow.return_value = pa.table({"count": [42]})
+    mock_client.execute.side_effect = AssertionError("execute() must not be called")
+    mock_query_builder = mock.Mock()
+    mock_query_builder.compile_filter_fields.return_value = []
+
+    row_builder = PartitionRowBuilder(
+        primary_keys=["id"],
+        data_client=mock_client,
+        schema_name=None,
+        table_name="test_table",
+        custom_query=None,
+        query_builder=mock_query_builder,
+    )
+    count = row_builder.get_count()
+
+    assert count == 42
+    assert type(count) is int
+    mock_client.to_pyarrow.assert_called_once()
+    mock_client.execute.assert_not_called()
+
+
+def _build_mock_partition_config(primary_keys, source_client, target_client):
+    source_client.raw_column_metadata.return_value = []
+    config_manager = _generate_config_manager()
+    config_manager.source_client = source_client
+    config_manager.target_client = target_client
+    config_manager._config[consts.CONFIG_PRIMARY_KEYS] = [
+        {
+            consts.CONFIG_FIELD_ALIAS: pk,
+            consts.CONFIG_SOURCE_COLUMN: pk,
+            consts.CONFIG_TARGET_COLUMN: pk,
+            consts.CONFIG_CAST: None,
+        }
+        for pk in primary_keys
+    ]
+    return config_manager
+
+
+@mock.patch("data_validation.partition_builder.ValidationBuilder")
+@mock.patch("data_validation.partition_builder.PartitionRowBuilder")
+@mock.patch("data_validation.util.ibis_table_to_sql")
+def test_get_partition_key_filters_large_decimals_pyarrow(
+    mock_to_sql, mock_row_builder, _mock_validation_builder, module_under_test
+):
+    """Large finite decimals keep exact precision, no E+, and no trailing zeros."""
+    from third_party.ibis import ibis_teradata
+
+    table = ibis.table([("id", dt.Decimal(39, 9))], name="test_table")
+    compiler = ibis_teradata.Backend().compiler
+    mock_to_sql.side_effect = lambda expr, _client: compiler.to_ast(expr).compile()
+
+    source_client = mock.Mock()
+    target_client = mock.Mock()
+    source_client.execute.side_effect = AssertionError("execute() must not be called")
+    source_client.to_pyarrow.return_value = pa.table(
+        {
+            "id": pa.array(
+                [
+                    decimal.Decimal("123456789012345678901234567890.000000000"),
+                    decimal.Decimal("323456789012345678901234567890.123456789"),
+                    decimal.Decimal("523456789012345678901234567890.000000000"),
+                ],
+                type=pa.decimal256(39, 9),
+            )
+        }
+    )
+
+    mock_row_builder.return_value.query = table
+    mock_row_builder.return_value.get_count.return_value = 3
+    config_manager = _build_mock_partition_config(["id"], source_client, target_client)
+
+    parser = cli_tools.configure_arg_parser()
+    args = parser.parse_args(
+        TABLE_PART_ARGS[:-4] + ["--partition-num", "3", "--parts-per-file", "3"]
+    )
+    builder = module_under_test.PartitionBuilder([config_manager], args)
+    filters = builder._get_partition_key_filters()
+
+    expected = [
+        '"id" < 323456789012345678901234567890.123456789',
+        '("id" >= 323456789012345678901234567890.123456789) AND ("id" < 523456789012345678901234567890)',
+        '"id" >= 523456789012345678901234567890',
+    ]
+    assert filters == [[expected, expected]]
+    source_client.to_pyarrow.assert_called_once()
+    source_client.execute.assert_not_called()
+
+
+@mock.patch("data_validation.partition_builder.ValidationBuilder")
+@mock.patch("data_validation.partition_builder.PartitionRowBuilder")
+def test_get_partition_key_filters_date_and_datetime_pyarrow(
+    mock_row_builder, _mock_validation_builder, module_under_test
+):
+    """Issue 1474: midnight datetime on a date column becomes a date literal."""
+    table = ibis.table([("id", dt.date)], name="test_table")
+    source_client = mock.Mock()
+    target_client = mock.Mock()
+    source_client.execute.side_effect = AssertionError("execute() must not be called")
+    source_client.to_pyarrow.return_value = pa.table(
+        {
+            "id": pa.array(
+                [
+                    datetime(2023, 1, 1, 0, 0, 0),
+                    datetime(2023, 1, 2, 0, 0, 0),
+                    datetime(2023, 1, 3, 12, 30, 0),
+                ],
+                type=pa.timestamp("us"),
+            )
+        }
+    )
+
+    mock_row_builder.return_value.query = table
+    mock_row_builder.return_value.get_count.return_value = 3
+    config_manager = _build_mock_partition_config(["id"], source_client, target_client)
+
+    captured_filters = []
+    with mock.patch.object(
+        module_under_test.PartitionBuilder,
+        "_extract_where",
+        side_effect=lambda expr, _client: captured_filters.append(expr) or "filter",
+    ):
+        parser = cli_tools.configure_arg_parser()
+        args = parser.parse_args(
+            TABLE_PART_ARGS[:-4] + ["--partition-num", "3", "--parts-per-file", "3"]
+        )
+        builder = module_under_test.PartitionBuilder([config_manager], args)
+        builder._get_partition_key_filters()
+
+    source_exprs = captured_filters[0::2]
+    assert len(source_exprs) == 3
+    # First boundary: midnight datetime -> date literal.
+    lit_0 = source_exprs[0].op().predicates[0].right
+    assert lit_0.dtype.is_date()
+    assert lit_0.value == date(2023, 1, 2)
+    # Second boundary upper bound: non-zero time -> timestamp literal kept.
+    lit_1_lower = source_exprs[1].op().predicates[0].right
+    assert lit_1_lower.dtype.is_date()
+    assert lit_1_lower.value == date(2023, 1, 2)
+    lit_1_upper = source_exprs[1].op().predicates[1].right
+    assert lit_1_upper.dtype.is_timestamp()
+    assert lit_1_upper.value == datetime(2023, 1, 3, 12, 30, 0)
+    source_client.to_pyarrow.assert_called_once()
+    source_client.execute.assert_not_called()
+
+
+@mock.patch("data_validation.partition_builder.ValidationBuilder")
+@mock.patch("data_validation.partition_builder.PartitionRowBuilder")
+def test_get_partition_key_filters_date_array_pyarrow(
+    mock_row_builder, _mock_validation_builder, module_under_test
+):
+    """Arrow date32 PK arrays produce date literals without calling execute()."""
+    table = ibis.table([("id", dt.date)], name="test_table")
+    source_client = mock.Mock()
+    target_client = mock.Mock()
+    source_client.execute.side_effect = AssertionError("execute() must not be called")
+    source_client.to_pyarrow.return_value = pa.table(
+        {
+            "id": pa.array(
+                [date(2023, 1, 1), date(2023, 1, 2)],
+                type=pa.date32(),
+            )
+        }
+    )
+
+    mock_row_builder.return_value.query = table
+    mock_row_builder.return_value.get_count.return_value = 2
+    config_manager = _build_mock_partition_config(["id"], source_client, target_client)
+
+    captured_filters = []
+    with mock.patch.object(
+        module_under_test.PartitionBuilder,
+        "_extract_where",
+        side_effect=lambda expr, _client: captured_filters.append(expr) or "filter",
+    ):
+        parser = cli_tools.configure_arg_parser()
+        args = parser.parse_args(
+            TABLE_PART_ARGS[:-4] + ["--partition-num", "2", "--parts-per-file", "2"]
+        )
+        builder = module_under_test.PartitionBuilder([config_manager], args)
+        builder._get_partition_key_filters()
+
+    source_exprs = captured_filters[0::2]
+    assert len(source_exprs) == 2
+    lit_0 = source_exprs[0].op().predicates[0].right
+    assert lit_0.dtype.is_date()
+    assert lit_0.value == date(2023, 1, 2)
+    source_client.to_pyarrow.assert_called_once()
+    source_client.execute.assert_not_called()
+
+
+@mock.patch("data_validation.partition_builder.ValidationBuilder")
+@mock.patch("data_validation.partition_builder.PartitionRowBuilder")
+@mock.patch("data_validation.util.ibis_table_to_sql")
+def test_get_partition_key_filters_composite_pk_boundaries(
+    mock_to_sql, mock_row_builder, _mock_validation_builder, module_under_test
+):
+    """Composite PK boundaries use < first[1], >= first[i] & < first[i+1], >= first[-1]."""
+    from third_party.ibis import ibis_teradata
+
+    table = ibis.table([("k1", "string"), ("k2", "int64")], name="test_table")
+    compiler = ibis_teradata.Backend().compiler
+    mock_to_sql.side_effect = lambda expr, _client: compiler.to_ast(expr).compile()
+
+    source_client = mock.Mock()
+    target_client = mock.Mock()
+    source_client.execute.side_effect = AssertionError("execute() must not be called")
+    source_client.to_pyarrow.return_value = pa.table(
+        {
+            "k1": ["A", "B", "C"],
+            "k2": [1, 2, 3],
+        }
+    )
+
+    mock_row_builder.return_value.query = table
+    mock_row_builder.return_value.get_count.return_value = 3
+    config_manager = _build_mock_partition_config(
+        ["k1", "k2"], source_client, target_client
+    )
+
+    parser = cli_tools.configure_arg_parser()
+    args = parser.parse_args(
+        TABLE_PART_ARGS[:-4] + ["--partition-num", "3", "--parts-per-file", "3"]
+    )
+    builder = module_under_test.PartitionBuilder([config_manager], args)
+    filters = builder._get_partition_key_filters()
+
+    expected = [
+        '("k1" < \'B\') OR (("k1" = \'B\') AND ("k2" < 2))',
+        '(("k1" > \'B\') OR (("k1" = \'B\') AND ("k2" >= 2))) AND (("k1" < \'C\') OR (("k1" = \'C\') AND ("k2" < 3)))',
+        '("k1" > \'C\') OR (("k1" = \'C\') AND ("k2" >= 3))',
+    ]
+    assert filters == [[expected, expected]]
+    source_client.to_pyarrow.assert_called_once()
+    source_client.execute.assert_not_called()

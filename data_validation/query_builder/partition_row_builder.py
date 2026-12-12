@@ -37,6 +37,7 @@ class PartitionRowBuilder(object):
             query_builder (QueryBuilder): QueryBuilder object.
         """
         self.primary_keys = primary_keys
+        self.data_client = data_client
         self.query = self._compile_query(
             data_client, schema_name, table_name, custom_query, query_builder
         )
@@ -68,4 +69,6 @@ class PartitionRowBuilder(object):
 
     def get_count(self) -> int:
         """Return a count of rows of primary keys - they should be all distinct"""
-        return self.query[self.primary_keys].count().force_cast("int64").execute()
+        count_expr = self.query[self.primary_keys].count().force_cast("int64")
+        count_table = self.data_client.to_pyarrow(count_expr.as_table())
+        return int(count_table.column(0)[0].as_py())

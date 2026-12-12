@@ -578,6 +578,32 @@ def test_generate_partitions(cloud_sql, tmp_path: pathlib.Path):
     )
 
 
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_generate_partitions_large_decimal_pk(cloud_sql):
+    """Test generate partitions on PostgreSQL with a large decimal primary key."""
+    expected_filter = [
+        [
+            "id < 323456789012345678901234567890",
+            "id >= 323456789012345678901234567890",
+        ],
+        [
+            "id < 323456789012345678901234567890",
+            "id >= 323456789012345678901234567890",
+        ],
+    ]
+    partition_table_test(
+        expected_filter,
+        pk="id",
+        tables="pso_data_validator.dvt_large_decimals",
+        filters=None,
+        partition_num=2,
+        parts_per_file=2,
+    )
+
+
 def test_schema_validation(cloud_sql):
     """Test schema validation on Postgres instance"""
     config_count_valid = {
