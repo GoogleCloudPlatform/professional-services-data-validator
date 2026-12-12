@@ -204,6 +204,36 @@ class MockIbisType(object):
         return self.coltype in ["string", "!string"]
 
 
+TYPED_COLUMN_SCHEMA = {
+    "col_dec_10_2": dt.Decimal(10, 2),
+    "col_dec_20": dt.Decimal(20, 2),
+    "col_dec_38_10": dt.Decimal(38, 10),
+    "col_bin": dt.Binary(),
+    "col_uuid": dt.UUID(),
+}
+
+
+class MockTypedColumn(object):
+    """Mock Ibis column returning a real Ibis data type."""
+
+    def __init__(self, ibis_type):
+        self._ibis_type = ibis_type
+
+    def type(self):
+        return self._ibis_type
+
+
+class MockTypedTable(object):
+    """Mock Ibis table whose columns have real Ibis data types."""
+
+    def __init__(self, schema):
+        self._schema = schema
+        self.columns = list(schema.keys())
+
+    def __getitem__(self, key):
+        return MockTypedColumn(self._schema[key])
+
+
 @pytest.fixture
 def module_under_test():
     from data_validation import config_manager
@@ -318,6 +348,75 @@ def test_build_column_configs(module_under_test):
         lazy_column_configs[0][consts.CONFIG_SOURCE_COLUMN]
         == GROUPED_COLUMN_CONFIG_A[consts.CONFIG_SOURCE_COLUMN]
     )
+
+
+@pytest.mark.parametrize(
+    "source_type,target_type,expected_cast",
+    (
+        # Decimals, including high precision decimals, do not need casting (issue-1935).
+        (dt.Decimal(10, 2), dt.Decimal(10, 2), None),
+        (dt.Decimal(20, 2), dt.Decimal(20, 2), None),
+        (dt.Decimal(38, 10), dt.Decimal(38, 10), None),
+        (dt.Decimal(None, None), dt.Decimal(38, 0), None),
+        (dt.Int64(), dt.Int64(), None),
+        # Binary, UUID and similar types still need casting to string.
+        (dt.Binary(), dt.Binary(), "string"),
+        (dt.Binary(), dt.String(), "string"),
+        (dt.String(), dt.Binary(), "string"),
+        (dt.UUID(), dt.String(), consts.CONFIG_CAST_UUID_STRING),
+        (dt.String(), dt.UUID(), consts.CONFIG_CAST_UUID_STRING),
+    ),
+)
+def test__key_column_needs_casting_to_string(
+    module_under_test, source_type, target_type, expected_cast
+):
+    """Only binary, UUID and similar types are cast to string (issue-1935)."""
+    config_manager = module_under_test.ConfigManager(
+        SAMPLE_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
+    )
+
+    assert (
+        config_manager._key_column_needs_casting_to_string(source_type, target_type)
+        == expected_cast
+    )
+
+
+@pytest.mark.parametrize(
+    "column,expected_cast",
+    (
+        ("col_dec_10_2", None),
+        ("col_dec_20", None),
+        ("col_dec_38_10", None),
+        ("col_bin", "string"),
+        ("col_uuid", consts.CONFIG_CAST_UUID_STRING),
+    ),
+)
+def test_build_column_configs_key_column_cast(module_under_test, column, expected_cast):
+    """Key column configs do not cast decimal types to string (issue-1935).
+
+    Row validation primary keys and column validation grouped columns are both built by
+    build_column_configs, see data_validation/__main__.py, so this covers both call sites.
+    """
+    config_manager = module_under_test.ConfigManager(
+        SAMPLE_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
+    )
+    table = MockTypedTable(TYPED_COLUMN_SCHEMA)
+
+    with mock.patch.object(
+        config_manager, "get_source_ibis_calculated_table", return_value=table
+    ), mock.patch.object(
+        config_manager, "get_target_ibis_calculated_table", return_value=table
+    ):
+        column_configs = config_manager.build_column_configs([column])
+
+    assert column_configs == [
+        {
+            consts.CONFIG_SOURCE_COLUMN: column,
+            consts.CONFIG_TARGET_COLUMN: column,
+            consts.CONFIG_FIELD_ALIAS: column,
+            consts.CONFIG_CAST: expected_cast,
+        }
+    ]
 
 
 def test_build_config_aggregates(module_under_test):
@@ -531,51 +630,6 @@ def test__get_comparison_max_col_length(module_under_test):
     assert (
         "902" in new_identifier
     ), f"Column name should contain ID 902: {new_identifier}"
-
-
-def test__is_high_precision_decimal(module_under_test):
-    config_manager = module_under_test.ConfigManager(
-        SAMPLE_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
-    )
-
-    # Both <= 18 digits (or integer types).
-    c1 = dt.Decimal(1, 0)
-    c2 = dt.Decimal(1, 0)
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Decimal(18, 0)
-    c2 = dt.Decimal(18, 0)
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Int32()
-    c2 = dt.Int32()
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Int64()
-    c2 = dt.Int64()
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-
-    # Either <= 18 digits (or integer) means not both high-precision decimals.
-    c1 = dt.Decimal(20, 0)
-    c2 = dt.Decimal(1, 0)
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Decimal(1, 0)
-    c2 = dt.Decimal(20, 0)
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Int64()
-    c2 = dt.Decimal(20, 0)
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Decimal(20, 0)
-    c2 = dt.Int64()
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-
-    # Both > 18 digits (or unconstrained precision).
-    c1 = dt.Decimal(20, 0)
-    c2 = dt.Decimal(20, 0)
-    assert config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Decimal(38, 10)
-    c2 = dt.Decimal(38, 10)
-    assert config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Decimal(None, None)
-    c2 = dt.Decimal(38, 0)
-    assert config_manager._is_high_precision_decimal(c1, c2)
 
 
 def test_build_dependent_aliases(module_under_test):

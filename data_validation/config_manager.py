@@ -1028,25 +1028,6 @@ class ConfigManager(object):
 
         return aggregate_config
 
-    def _is_high_precision_decimal(
-        self,
-        source_column_ibis_type: dt.DataType,
-        target_column_ibis_type: dt.DataType,
-    ) -> bool:
-        """Identifies Decimal columns with greater precision than a 64-bit int/float (> 18 digits)."""
-        return bool(
-            isinstance(source_column_ibis_type, dt.Decimal)
-            and (
-                source_column_ibis_type.precision is None
-                or source_column_ibis_type.precision > 18
-            )
-            and isinstance(target_column_ibis_type, dt.Decimal)
-            and (
-                target_column_ibis_type.precision is None
-                or target_column_ibis_type.precision > 18
-            )
-        )
-
     def _key_column_needs_casting_to_string(
         self,
         source_column_ibis_type: dt.DataType,
@@ -1057,12 +1038,8 @@ class ConfigManager(object):
             # This needs to come before binary check because Oracle
             # stores UUIDs (GUID) in binary columns.
             return consts.CONFIG_CAST_UUID_STRING
-        elif (
-            self._is_high_precision_decimal(
-                source_column_ibis_type, target_column_ibis_type
-            )
-            or isinstance(source_column_ibis_type, dt.Binary)
-            or isinstance(target_column_ibis_type, dt.Binary)
+        elif isinstance(source_column_ibis_type, dt.Binary) or isinstance(
+            target_column_ibis_type, dt.Binary
         ):
             return "string"
         else:
