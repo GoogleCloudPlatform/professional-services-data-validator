@@ -22,6 +22,7 @@ from data_validation import clients, consts
 @mock.patch("google.auth.default")
 def test_bigquery_custom_endpoints(mock_default):
     mock_credentials = mock.create_autospec(credentials.Credentials)
+    mock_credentials.universe_domain = "googleapis.com"
     mock_default.return_value = (mock_credentials, "test-project")
 
     api_endpoint = "https://bigquery-custom.googleapis.com"
