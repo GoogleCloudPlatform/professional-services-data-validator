@@ -134,6 +134,7 @@ def test_get_all_tables():
 
 def test_get_bigquery_client_sets_user_agent():
     mock_credentials = mock.create_autospec(credentials.Credentials)
+    mock_credentials.universe_domain = "googleapis.com"
     ibis_client = clients.get_bigquery_client(
         "test-project",
         dataset_id="some_dataset",
@@ -288,6 +289,7 @@ def test_verify_connection_uses_dvt_ping():
 @mock.patch("google.cloud.bigquery.Client.query")
 def test_get_bigquery_data_client_verify_connection(mock_query):
     mock_credentials = mock.create_autospec(credentials.Credentials)
+    mock_credentials.universe_domain = "googleapis.com"
     conn_config = {
         consts.SOURCE_TYPE: consts.SOURCE_TYPE_BIGQUERY,
         consts.PROJECT_ID: "test-project",
@@ -312,6 +314,7 @@ def test_get_bigquery_data_client_verify_connection(mock_query):
 @mock.patch("third_party.ibis.ibis_bigquery.DVT_PING_TIMEOUT_SECONDS", 1)
 def test_get_bigquery_data_client_verify_connection_does_not_wait_long():
     mock_credentials = mock.create_autospec(credentials.Credentials)
+    mock_credentials.universe_domain = "googleapis.com"
     conn_config = {
         consts.SOURCE_TYPE: consts.SOURCE_TYPE_BIGQUERY,
         consts.PROJECT_ID: "test-project",
@@ -334,6 +337,7 @@ def test_get_bigquery_data_client_verify_connection_does_not_wait_long():
 def test_get_bigquery_data_client_connection_failure(mock_query):
     mock_query.side_effect = Exception("Not found: Project invalid-project")
     mock_credentials = mock.create_autospec(credentials.Credentials)
+    mock_credentials.universe_domain = "googleapis.com"
     conn_config = {
         consts.SOURCE_TYPE: consts.SOURCE_TYPE_BIGQUERY,
         consts.PROJECT_ID: "invalid-project",
