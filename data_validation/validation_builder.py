@@ -109,18 +109,6 @@ class ValidationBuilder(object):
             else False
         )
 
-    def clone(self):
-        cloned_builder = ValidationBuilder(self.config_manager)
-
-        cloned_builder.source_builder = deepcopy(self.source_builder)
-        cloned_builder.target_builder = deepcopy(self.target_builder)
-        cloned_builder.group_aliases = deepcopy(self.group_aliases)
-        cloned_builder.calculated_aliases = deepcopy(self.calculated_aliases)
-        cloned_builder.comparison_fields = deepcopy(self.comparison_fields)
-        cloned_builder._metadata = deepcopy(self._metadata)
-
-        return cloned_builder
-
     @staticmethod
     def get_query_builder(validation_type):
         """Return Query Builder object given validation type"""
@@ -166,12 +154,6 @@ class ValidationBuilder(object):
     def get_comparison_fields(self):
         """Return List of String Aliases"""
         return self.comparison_fields.keys()
-
-    def get_grouped_alias_source_column(self, alias):
-        return self.group_aliases[alias][consts.CONFIG_SOURCE_COLUMN]
-
-    def get_grouped_alias_target_column(self, alias):
-        return self.group_aliases[alias][consts.CONFIG_TARGET_COLUMN]
 
     def add_config_aggregates(self):
         """Add Aggregations to Query"""
@@ -243,14 +225,6 @@ class ValidationBuilder(object):
             num_random_rows=self.config_manager.get_random_row_batch_size(),
             threshold=self.config_manager.threshold,
         )
-
-    def pop_grouped_fields(self):
-        """Return grouped fields and reset configs."""
-        self.source_builder.grouped_fields = []
-        self.target_builder.grouped_fields = []
-        self.group_aliases = {}
-
-        return self.config_manager.query_groups
 
     def add_query_group(self, grouped_field):
         """Add Grouped Field to Query

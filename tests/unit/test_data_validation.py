@@ -122,7 +122,6 @@ SAMPLE_GC_CONFIG = {
     consts.CONFIG_TARGET_CONN: TARGET_CONN_CONFIG,
     # Validation Type
     consts.CONFIG_TYPE: consts.COLUMN_VALIDATION,
-    consts.CONFIG_MAX_RECURSIVE_QUERY_SIZE: 50,
     # Configuration Required Depending on Validator Type
     consts.CONFIG_SCHEMA_NAME: None,
     consts.CONFIG_TABLE_NAME: "my_table",
@@ -164,7 +163,6 @@ SAMPLE_MULTI_GC_CONFIG = {
     consts.CONFIG_TARGET_CONN: TARGET_CONN_CONFIG,
     # Validation Type
     consts.CONFIG_TYPE: consts.COLUMN_VALIDATION,
-    consts.CONFIG_MAX_RECURSIVE_QUERY_SIZE: 50,
     # Configuration Required Depending on Validator Type
     consts.CONFIG_SCHEMA_NAME: None,
     consts.CONFIG_TABLE_NAME: "my_table",
@@ -211,7 +209,6 @@ SAMPLE_GC_CALC_CONFIG = {
     consts.CONFIG_TARGET_CONN: TARGET_CONN_CONFIG,
     # Validation Type
     consts.CONFIG_TYPE: consts.COLUMN_VALIDATION,
-    consts.CONFIG_MAX_RECURSIVE_QUERY_SIZE: 50,
     # Configuration Required Depending on Validator Type
     consts.CONFIG_SCHEMA_NAME: None,
     consts.CONFIG_TABLE_NAME: "my_table",
