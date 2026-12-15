@@ -23,11 +23,11 @@ import pytest
 from data_validation import clients, consts, exceptions
 from third_party.ibis.ibis_cloud_spanner import (
     Backend,
-    SPANNER_DIALECT_QUERY,
     SPANNER_LIST_BASE_TABLES_QUERY,
     SPANNER_LIST_TABLES_QUERY,
     SPANNER_PRIMARY_KEY_COLUMNS_QUERY,
 )
+from third_party.ibis.ibis_cloud_spanner.native import SPANNER_DIALECT_QUERY
 
 SPANNER_CONN_CONFIG = {
     consts.SOURCE_TYPE: consts.SOURCE_TYPE_SPANNER,

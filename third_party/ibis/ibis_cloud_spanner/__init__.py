@@ -15,7 +15,6 @@
 import re
 from typing import Any, Mapping, Optional, Tuple
 
-from google.api_core import exceptions as api_exceptions
 import ibis.expr.schema as sch
 import ibis.expr.types as ir
 from google.cloud import spanner
@@ -25,10 +24,8 @@ from ibis.backends.base.sql import BaseSQLBackend
 from third_party.ibis.ibis_cloud_spanner.compiler import SpannerCompiler
 from third_party.ibis.ibis_cloud_spanner.client import SpannerCursor
 
-# SPANNER_DIALECT_QUERY is not used here, it is imported from this module by tests.
-from third_party.ibis.ibis_cloud_spanner.native import (  # noqa: F401
+from third_party.ibis.ibis_cloud_spanner.native import (
     SPANNER_DIALECT_POSTGRESQL,
-    SPANNER_DIALECT_QUERY,
     create_spanner_handles,
     detect_database_dialect,
     execute_to_pyarrow_batches,
@@ -42,6 +39,13 @@ from third_party.ibis.ibis_cloud_spanner.to_pyarrow import DEFAULT_CHUNK_SIZE
 # Database.database_dialect, which calls the Admin API. The table name is quoted the same
 # way Table.schema quotes it.
 SPANNER_TABLE_SCHEMA_QUERY = "SELECT * FROM `{}` LIMIT 0"
+# A table or view in the default schema. The table itself is not queried, so a table with
+# column types DVT does not support still exists. The name is compared in lower case, as
+# it is for SPANNER_NOT_NULL_COLUMNS_QUERY below.
+SPANNER_TABLE_EXISTS_QUERY = (
+    "SELECT table_name FROM information_schema.tables"
+    " WHERE table_schema = '' AND LOWER(table_name) = LOWER(@table_name)"
+)
 # The table's Spanner type metadata has no nullability, so NOT NULL columns come from here.
 # Spanner resolves table names case insensitively but information_schema stores them as
 # created, so the name is compared in lower case.
@@ -222,16 +226,19 @@ class Backend(BaseSQLBackend):
         )
 
     def exists_table(self, name, database=None):
-        """Return True if a table or view can be queried by this name."""
-        try:
-            schema_from_query(
-                self._database_handle(database),
-                SPANNER_TABLE_SCHEMA_QUERY.format(name),
+        """Return True if a table or view of this name is in the default schema.
+
+        The name is matched case insensitively, as Spanner does when the table is queried.
+        """
+        with self._database_handle(database).snapshot() as snapshot:
+            rows = list(
+                snapshot.execute_sql(
+                    SPANNER_TABLE_EXISTS_QUERY,
+                    params={"table_name": name},
+                    param_types={"table_name": param_types.STRING},
+                )
             )
-        except (api_exceptions.InvalidArgument, api_exceptions.NotFound):
-            # Spanner rejects a query on a table that does not exist as an invalid argument.
-            return False
-        return True
+        return bool(rows)
 
     def get_schema(self, table_id, database=None):
         db_value = self._database_handle(database)

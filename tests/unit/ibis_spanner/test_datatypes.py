@@ -15,11 +15,12 @@
 from unittest import mock
 
 from google.api_core import exceptions as api_exceptions
+from google.cloud.spanner_v1 import param_types
 from google.cloud.spanner_v1.types import StructType, Type, TypeCode
 import ibis.expr.datatypes as dt
 import pytest
 
-from third_party.ibis.ibis_cloud_spanner import Backend
+from third_party.ibis.ibis_cloud_spanner import SPANNER_TABLE_EXISTS_QUERY, Backend
 from third_party.ibis.ibis_cloud_spanner.datatypes import (
     dtype_from_spanner_field,
     schema_from_spanner,
@@ -298,32 +299,70 @@ def test_backend_get_schema_using_query_with_uuid():
     assert schema["col_uuid"] == dt.uuid
 
 
-def test_backend_exists_table():
-    """A table exists if a query on it succeeds, the Admin API is not used."""
-    backend, mock_snapshot = _backend(
-        [StructType.Field(name="id", type_=Type(code=TypeCode.INT64))]
-    )
+def _exists_backend(rows):
+    """Return a Backend whose connected database returns these rows, and the snapshot."""
+    backend = Backend()
+    backend.instance = mock.MagicMock()
+    backend.database_name = mock.MagicMock()
+    snapshot = backend.database_name.snapshot.return_value.__enter__.return_value
+    snapshot.execute_sql.return_value = iter(rows)
+    return backend, snapshot
 
-    assert backend.exists_table("dvt_core_types") is True
+
+def test_backend_exists_table():
+    """Existence comes from a bound information_schema query, not the Admin API.
+
+    The table itself is not queried, so a table with column types DVT does not support
+    (e.g. PROTO) exists, where get_schema() on it raises TypeError.
+    """
+    backend, mock_snapshot = _exists_backend([["dvt_core_types"]])
+
+    assert backend.exists_table("DVT_Core_Types") is True
     mock_snapshot.execute_sql.assert_called_once_with(
-        "SELECT * FROM `dvt_core_types` LIMIT 0"
+        SPANNER_TABLE_EXISTS_QUERY,
+        params={"table_name": "DVT_Core_Types"},
+        param_types={"table_name": param_types.STRING},
     )
+    assert "information_schema.tables" in SPANNER_TABLE_EXISTS_QUERY
+    assert "LOWER(table_name) = LOWER(@table_name)" in SPANNER_TABLE_EXISTS_QUERY
     backend.database_name.table.assert_not_called()
     backend.instance.database.assert_not_called()
 
 
 def test_backend_exists_table_not_found():
-    backend, mock_snapshot = _backend([])
-    mock_snapshot.execute_sql.side_effect = api_exceptions.InvalidArgument(
-        "Table not found: no_such_table [at 1:15]"
-    )
+    backend, _ = _exists_backend([])
 
     assert backend.exists_table("no_such_table") is False
 
 
-def test_backend_exists_table_other_errors_are_raised():
-    """Only a missing table means False, e.g. a permissions error must not."""
-    backend, mock_snapshot = _backend([])
+@pytest.mark.parametrize(
+    ("database", "expect_new_database"),
+    [
+        (None, False),
+        ("my-database", False),
+        ("other-database", True),
+    ],
+)
+def test_backend_exists_table_database(database, expect_new_database):
+    """Only a database id other than the connected one opens another Database."""
+    backend, _ = _exists_backend([["dvt_core_types"]])
+    backend.database_name.database_id = "my-database"
+    other_database = backend.instance.database.return_value
+    other_snapshot = other_database.snapshot.return_value.__enter__.return_value
+    other_snapshot.execute_sql.return_value = iter([["dvt_core_types"]])
+
+    assert backend.exists_table("dvt_core_types", database=database) is True
+    if expect_new_database:
+        backend.instance.database.assert_called_once_with("other-database")
+        backend.database_name.snapshot.assert_not_called()
+    else:
+        backend.instance.database.assert_not_called()
+        other_database.snapshot.assert_not_called()
+
+
+def test_backend_exists_table_errors_are_raised():
+    """A query error is not reported as a missing table."""
+    backend, mock_snapshot = _exists_backend([])
     mock_snapshot.execute_sql.side_effect = api_exceptions.PermissionDenied("denied")
 
     with pytest.raises(api_exceptions.PermissionDenied):
