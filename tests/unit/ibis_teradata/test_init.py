@@ -184,3 +184,41 @@ def test_raw_column_metadata_quotes_identifiers(
     backend.con = mock.Mock()
     assert list(backend.raw_column_metadata(database=database, table=table)) == []
     assert mock_raw_sql.call_args.args[0] == f"SELECT TOP 1 * FROM {expected_source} t0"
+
+
+@pytest.mark.skipif(not get_module_under_test(), reason="No Teradata driver")
+@pytest.mark.parametrize("count, use_access_lock", [(0, False), (2**40, True)])
+def test_partition_count_uses_arrow_scalar(
+    module_under_test, monkeypatch, count, use_access_lock
+):
+    import ibis
+    from ibis.expr import operations as ops
+
+    from data_validation.query_builder.partition_row_builder import PartitionRowBuilder
+    from data_validation.query_builder.query_builder import QueryBuilder
+
+    backend = module_under_test.Backend()
+    backend.use_no_lock_tables = use_access_lock
+    table = ops.DatabaseTable(
+        "test_table", ibis.schema({"id": "int64"}), backend
+    ).to_expr()
+    backend.con = mock.Mock()
+    backend.con.execute.return_value.fetchmany.side_effect = [[(count,)], []]
+    monkeypatch.setattr("data_validation.clients.get_ibis_table", lambda *_: table)
+    query_builder = QueryBuilder(
+        aggregate_fields=[],
+        calculated_fields=[],
+        filters=[],
+        grouped_fields=[],
+        comparison_fields=[],
+    )
+    row_builder = PartitionRowBuilder(
+        ["id"], backend, None, "test_table", None, query_builder
+    )
+
+    result = row_builder.get_count()
+    assert type(result) is int
+    assert result == count
+    query = backend.con.execute.call_args.args[0]
+    assert "count(" in query.lower()
+    assert query.startswith(backend.NO_LOCK_SQL) is use_access_lock

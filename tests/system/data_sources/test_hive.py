@@ -20,6 +20,7 @@ import pathlib
 
 from data_validation import cli_tools, data_validation, consts
 from tests.system.data_sources.common_functions import (
+    derived_decimal_partition_test,
     DVT_TRICKY_DATES_COLUMNS,
     binary_key_assertions,
     find_tables_test,
@@ -465,3 +466,11 @@ def test_find_tables():
 def test_raw_query_dvt_row_types(capsys):
     """Test data-validation query command."""
     raw_query_test(capsys)
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_generate_partitions_large_decimal_keys(tmp_path):
+    derived_decimal_partition_test(tmp_path)

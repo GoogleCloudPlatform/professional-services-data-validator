@@ -187,6 +187,12 @@ class Backend(BaseSQLBackend):
                 adapted_types.append(typename)
         return dict(zip(names, adapted_types))
 
+    def _safe_raw_sql(self, query):
+        # Arrow expression execution uses this hook instead of the pandas path.
+        if self.use_no_lock_tables and query.strip().startswith("SELECT"):
+            query = self.NO_LOCK_SQL + query
+        return super()._safe_raw_sql(query)
+
     def _execute(self, sql, results=False, params=None):
         if self.use_no_lock_tables and sql.strip().startswith("SELECT"):
             sql = self.NO_LOCK_SQL + sql

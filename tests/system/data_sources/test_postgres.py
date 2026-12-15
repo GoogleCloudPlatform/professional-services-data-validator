@@ -15,6 +15,7 @@
 import logging
 import os
 from unittest import mock
+from decimal import Decimal
 
 import pytest
 import pathlib
@@ -30,6 +31,7 @@ from tests.system.data_sources.deploy_cloudsql.cloudsql_resource_manager import 
     CloudSQLResourceManager,
 )
 from tests.system.data_sources.common_functions import (
+    large_decimal_partition_test,
     DVT_CORE_TYPES_COLUMNS,
     DVT_TRICKY_DATES_COLUMNS,
     binary_key_assertions,
@@ -1570,3 +1572,25 @@ def test_connections_add(caplog, tmp_path, monkeypatch):
     connections_add_test(
         caplog, consts.SOURCE_TYPE_POSTGRES, conn_args, tmp_path, monkeypatch
     )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+@pytest.mark.parametrize("fractional", [False, True], ids=["fixture", "adjacent"])
+def test_generate_partitions_large_decimal_keys(tmp_path, fractional):
+    if fractional:
+        large_decimal_partition_test(
+            tmp_path,
+            source_query=(
+                "SELECT CAST(12345678901234567890.123456780 + "
+                "CAST(RIGHT(col_data, 1) AS INTEGER) * 0.000000001 AS NUMERIC(38, 9)) AS id, "
+                "col_data FROM pso_data_validator.dvt_large_decimals"
+            ),
+            expected_ids=[
+                Decimal(f"12345678901234567890.12345678{i}") for i in range(1, 6)
+            ],
+        )
+    else:
+        large_decimal_partition_test(tmp_path)

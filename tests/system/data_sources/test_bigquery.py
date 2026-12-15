@@ -36,6 +36,7 @@ from data_validation.query_builder import random_row_builder
 from data_validation.query_builder.query_builder import QueryBuilder
 from data_validation.result_handlers.bigquery import BQRH_WRITE_MESSAGE
 from tests.system.data_sources.common_functions import (
+    large_decimal_partition_test,
     connections_add_test,
     generate_and_run_table_partitions_test,
     partition_table_test,
@@ -1588,3 +1589,11 @@ def test_connections_add_fail(caplog, tmp_path, monkeypatch):
         connections_add_test(
             caplog, consts.SOURCE_TYPE_BIGQUERY, conn_args, tmp_path, monkeypatch
         )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    return_value=BQ_CONN,
+)
+def test_generate_partitions_large_decimal_keys(_mock_conn, tmp_path):
+    large_decimal_partition_test(tmp_path)

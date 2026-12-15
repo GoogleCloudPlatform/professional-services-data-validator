@@ -14,7 +14,6 @@
 
 import os
 import ibis
-import pandas
 import logging
 import re
 import datetime
@@ -185,13 +184,6 @@ class PartitionBuilder:
             source_count = source_partition_row_builder.get_count()
             target_count = target_partition_row_builder.get_count()
 
-            # For some reason Teradata connector returns a dataframe with the count element,
-            # while the other connectors return a numpy.int64 value
-            if isinstance(source_count, pandas.DataFrame):
-                source_count = source_count.values[0][0]
-            if isinstance(target_count, pandas.DataFrame):
-                target_count = target_count.values[0][0]
-
             if source_count < 2:
                 source_name = config_manager.full_source_table or "source query"
                 raise exceptions.PartitionBuilderException(
@@ -272,9 +264,12 @@ class PartitionBuilder:
             )
             first_keys_table = rownum_table[cond].order_by(source_pks)
 
-            # Up until this point, we have built the table expression, have not executed the query yet.
-            # The query is now executed to find the first element of each partition
-            first_elements = first_keys_table.execute().to_numpy()
+            # Fetch native key values with Arrow. Pandas can coerce exact Decimals
+            # to floats, making distinct keys share the same partition boundary.
+            first_elements = [
+                tuple(row[key] for key in source_pks)
+                for row in first_keys_table.to_pyarrow().to_pylist()
+            ]
             # The objective is to generate the SQL expression string that is saved in the yaml file as a
             # filters property. This SQL expression is used as a filter during validation to ensure
             # that the yaml file is only validating the specific partition. This string is backend specific as
@@ -334,12 +329,12 @@ class PartitionBuilder:
             filter_source_clause = less_than_value(
                 source_table,
                 source_pks,
-                first_elements[1, : len(source_pks)],
+                first_elements[1],
             )
             filter_target_clause = less_than_value(
                 target_table,
                 target_pks,
-                first_elements[1, : len(target_pks)],
+                first_elements[1],
             )
             source_where_list.append(
                 self._extract_where(
@@ -354,24 +349,24 @@ class PartitionBuilder:
                 )
             )
 
-            for i in range(1, first_elements.shape[0] - 1):
+            for i in range(1, len(first_elements) - 1):
                 filter_source_clause = geq_value(
                     source_table,
                     source_pks,
-                    first_elements[i, : len(source_pks)],
+                    first_elements[i],
                 ) & less_than_value(
                     source_table,
                     source_pks,
-                    first_elements[i + 1, : len(source_pks)],
+                    first_elements[i + 1],
                 )
                 filter_target_clause = geq_value(
                     target_table,
                     target_pks,
-                    first_elements[i, : len(target_pks)],
+                    first_elements[i],
                 ) & less_than_value(
                     target_table,
                     target_pks,
-                    first_elements[i + 1, : len(target_pks)],
+                    first_elements[i + 1],
                 )
                 source_where_list.append(
                     self._extract_where(
@@ -388,12 +383,12 @@ class PartitionBuilder:
             filter_source_clause = geq_value(
                 source_table,
                 source_pks,
-                first_elements[len(first_elements) - 1, : len(source_pks)],
+                first_elements[-1],
             )
             filter_target_clause = geq_value(
                 target_table,
                 target_pks,
-                first_elements[len(first_elements) - 1, : len(target_pks)],
+                first_elements[-1],
             )
             source_where_list.append(
                 self._extract_where(

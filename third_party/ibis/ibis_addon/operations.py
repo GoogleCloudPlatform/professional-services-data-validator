@@ -45,6 +45,10 @@ from ibis.backends.base.sql.registry import fixed_arity
 import third_party.ibis.ibis_pandas
 import third_party.ibis.ibis_pyarrow  # noqa: F401
 from third_party.ibis.ibis_addon.api import check_ifnull_default_literal
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    is_finite_decimal_literal,
+)
 
 from ibis.backends.bigquery.compiler import BigQueryExprTranslator
 from ibis.backends.bigquery.registry import bigquery_cast
@@ -434,12 +438,27 @@ MsSqlExprTranslator._registry[PaddedCharLength] = MsSqlExprTranslator._registry[
     ops.StringLength
 ]
 
+
+def _use_fixed_point_decimal_literals(registry):
+    base_literal = registry[ops.Literal]
+
+    def literal(translator, op):
+        # These dialects interpret exponent notation as floating point.
+        if is_finite_decimal_literal(op):
+            return sa.literal_column(format_decimal_literal(op.value))
+        return base_literal(translator, op)
+
+    registry[ops.Literal] = literal
+
+
+_use_fixed_point_decimal_literals(MySQLExprTranslator._registry)
 MySQLExprTranslator._registry[ops.Cast] = sa_cast_mysql
 MySQLExprTranslator._registry[RawSQL] = sa_format_raw_sql
 MySQLExprTranslator._registry[ops.HashBytes] = sa_format_hashbytes_mysql
 MySQLExprTranslator._registry[ops.Strftime] = strftime_mysql
 MySQLExprTranslator._registry[BinaryLength] = sa_format_binary_length
 
+_use_fixed_point_decimal_literals(RedShiftExprTranslator._registry)
 RedShiftExprTranslator._registry[ops.HashBytes] = sa_format_hashbytes_redshift
 RedShiftExprTranslator._registry[RawSQL] = sa_format_raw_sql
 RedShiftExprTranslator._registry[BinaryLength] = sa_format_binary_length
@@ -476,6 +495,7 @@ if TeradataExprTranslator:
     )
 
 if SnowflakeExprTranslator:
+    _use_fixed_point_decimal_literals(SnowflakeExprTranslator._registry)
     SnowflakeExprTranslator._registry[ops.Cast] = snowflake_registry.cast_snowflake
     SnowflakeExprTranslator._registry[ops.HashBytes] = (
         snowflake_registry.format_hashbytes_snowflake

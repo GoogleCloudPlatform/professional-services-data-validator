@@ -16,7 +16,9 @@ import json
 import logging
 import os
 import random
+import re
 import string
+from decimal import Decimal
 from typing import TYPE_CHECKING, Optional, Tuple
 import pathlib
 
@@ -727,6 +729,91 @@ def generate_and_run_table_partitions_test(
     # It is not trivial to access the results Dataframe due to how config_runner() is structured.
     # Here we just ensure the command completes without throwing an exception.
     config_runner.config_runner(args)
+
+
+def large_decimal_partition_test(
+    config_path: pathlib.Path,
+    table="pso_data_validator.dvt_large_decimals",
+    *,
+    sc="mock-conn",
+    tc="mock-conn",
+    source_query=None,
+    target_query=None,
+    expected_ids=None,
+):
+    """Check exact boundary SQL and execute every generated one-row partition."""
+    if expected_ids is None:
+        expected_ids = [
+            Decimal(f"{i}23456789012345678901234567890") for i in range(1, 6)
+        ]
+    if source_query:
+        table_args = [
+            f"-sq={source_query}",
+            f"-tq={target_query or source_query}",
+        ]
+    else:
+        table_args = [f"-tbls={table}"]
+
+    parser = cli_tools.configure_arg_parser()
+    args = parser.parse_args(
+        [
+            "generate-table-partitions",
+            f"-sc={sc}",
+            f"-tc={tc}",
+            "-pk=id",
+            "--comparison-fields=col_data",
+            f"-cdir={config_path}",
+            f"-pn={len(expected_ids)}",
+            *table_args,
+        ]
+    )
+    main.partition_and_store_config_files(args)
+
+    files = sorted(config_path.rglob("*.yaml"))
+    assert len(files) == len(expected_ids)
+    for index, config_file in enumerate(files):
+        args = parser.parse_args(["configs", "run", f"-c={config_file}"])
+        [config_manager] = config_runner.build_config_managers_from_yaml(
+            args, str(config_file)
+        )
+        try:
+            [boundary] = config_manager.filters
+            expected_bounds = expected_ids[max(1, index) : index + 2]
+            for side in ("source", "target"):
+                actual_bounds = [
+                    Decimal(literal)
+                    for literal in re.findall(
+                        r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?", boundary[side], re.I
+                    )
+                ]
+                assert actual_bounds == expected_bounds
+
+            validator = data_validation.DataValidation(
+                config_manager.config,
+                cached_source_client=config_manager.source_client,
+                cached_target_client=config_manager.target_client,
+            )
+            result = validator.execute()
+            assert result["validation_status"].tolist() == [
+                consts.VALIDATION_STATUS_SUCCESS
+            ]
+            [key_json] = result[consts.GROUP_BY_COLUMNS]
+            [key] = json.loads(key_json).values()
+            assert Decimal(key) == expected_ids[index]
+        finally:
+            config_manager.close_client_connections()
+
+
+def derived_decimal_partition_test(config_path: pathlib.Path):
+    """Use adjacent large keys from dvt_core_types where no Decimal-key fixture exists."""
+    large_decimal_partition_test(
+        config_path,
+        source_query=(
+            "SELECT CAST(col_dec_38 + id AS DECIMAL(30, 0)) AS id, id AS col_data "
+            "FROM pso_data_validator.dvt_core_types"
+        ),
+        expected_ids=[Decimal(f"123456789012345678901234{i}") for i in (6, 7, 8)],
+    )
 
 
 def custom_query_validation_test(

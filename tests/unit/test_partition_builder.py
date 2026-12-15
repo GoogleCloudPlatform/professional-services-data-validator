@@ -19,15 +19,24 @@ import pytest
 import json
 import random
 import math
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
 from unittest import mock
 
 import ibis
 import pandas
+import pyarrow as pa
+import sqlalchemy as sa
+from sqlalchemy.dialects import oracle
+from ibis.backends.bigquery import Backend as BigQueryBackend
+from ibis.expr import operations as ops
 
 from data_validation import cli_tools, consts, exceptions
 from data_validation.config_manager import ConfigManager
 from data_validation.partition_builder import PartitionBuilder
+from data_validation.query_builder.partition_row_builder import PartitionRowBuilder
+from third_party.ibis.ibis_pyarrow.execution import _align_table_preserving_precision
 
 SOURCE_TABLE_FILE_PATH = "source_table_data.json"
 TARGET_TABLE_FILE_PATH = "target_table_data.json"
@@ -864,3 +873,187 @@ def test_get_partition_key_filters_too_few_rows(
     )
     with pytest.raises(exceptions.PartitionBuilderException, match=expected):
         builder._get_partition_key_filters()
+
+
+def _partition_builder_for_tables(monkeypatch, source, target, key_pairs, partitions):
+    config = _generate_config_manager().config.copy()
+    config[consts.CONFIG_PRIMARY_KEYS] = [
+        {
+            consts.CONFIG_FIELD_ALIAS: src,
+            consts.CONFIG_SOURCE_COLUMN: src,
+            consts.CONFIG_TARGET_COLUMN: tgt,
+            consts.CONFIG_CAST: None,
+        }
+        for src, tgt in key_pairs
+    ]
+    config[consts.CONFIG_COMPARISON_FIELDS] = []
+    source_client, target_client = source.op().source, target.op().source
+    source_client._source_type = source_client.name
+    target_client._source_type = target_client.name
+    config[consts.CONFIG_SOURCE_CONN] = {consts.SOURCE_TYPE: source_client.name}
+    config[consts.CONFIG_TARGET_CONN] = {consts.SOURCE_TYPE: target_client.name}
+    config_manager = ConfigManager(config, source_client, target_client)
+    monkeypatch.setattr(
+        "data_validation.clients.get_ibis_table",
+        lambda client, *_: source if client is source_client else target,
+    )
+    args = cli_tools.configure_arg_parser().parse_args(TABLE_PART_ARGS)
+    args.partition_num = partitions
+    return PartitionBuilder([config_manager], args)
+
+
+def test_partition_filters_distinguish_adjacent_decimal_keys(monkeypatch):
+    keys = [
+        Decimal("-1234567890123456789012345678902"),
+        Decimal("-1234567890123456789012345678901"),
+        Decimal("1234567890123456789012345678901"),
+        Decimal("1234567890123456789012345678902"),
+    ]
+    assert float(keys[-2]) == float(keys[-1])
+    client = BigQueryBackend()
+    source = ops.DatabaseTable(
+        "source_table", ibis.schema({"id": "decimal(76, 38)"}), client
+    ).to_expr()
+    target = ops.DatabaseTable(
+        "target_table", ibis.schema({"target_id": "decimal(76, 38)"}), BigQueryBackend()
+    ).to_expr()
+    builder = _partition_builder_for_tables(
+        monkeypatch, source, target, [("id", "target_id")], partitions=9
+    )
+    monkeypatch.setattr(PartitionRowBuilder, "get_count", lambda self: len(keys))
+    arrow_keys = pa.table(
+        {
+            consts.DVT_POS_COL: [1, 2, 3, 4],
+            "id": pa.array(keys, type=pa.decimal256(76, 38)),
+        }
+    )
+    with mock.patch.object(
+        ibis.expr.types.Table, "to_pyarrow", return_value=arrow_keys
+    ) as fetch_arrow, mock.patch.object(
+        ibis.expr.types.Table,
+        "execute",
+        return_value=pandas.DataFrame(
+            {"id": [float(key) for key in keys], consts.DVT_POS_COL: [1, 2, 3, 4]}
+        ),
+    ) as fetch_pandas:
+        [(source_filters, target_filters)] = builder._get_partition_key_filters()
+    for column, filters in (("id", source_filters), ("target_id", target_filters)):
+        identifier = f"`{column}`"
+        literals = [f"CAST('{key}' AS BIGNUMERIC)" for key in keys[1:]]
+        assert [predicate.strip() for predicate in filters] == [
+            f"{identifier} < {literals[0]}",
+            f"( {identifier} >= {literals[0]} ) AND ( {identifier} < {literals[1]} )",
+            f"( {identifier} >= {literals[1]} ) AND ( {identifier} < {literals[2]} )",
+            f"{identifier} >= {literals[2]}",
+        ]
+    fetch_arrow.assert_called_once()
+    fetch_pandas.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "arrow_type, boundary, literal_value",
+    [
+        (pa.date32(), date(1500, 10, 27), date(1500, 10, 27)),
+        (pa.timestamp("us"), datetime(2023, 10, 27), date(2023, 10, 27)),
+        (
+            pa.timestamp("us"),
+            datetime(2023, 10, 27, 11, 12, 13),
+            datetime(2023, 10, 27, 11, 12, 13),
+        ),
+        (
+            pa.timestamp("us"),
+            datetime(2023, 10, 27, 0, 0, 0, 123456),
+            datetime(2023, 10, 27, 0, 0, 0, 123456),
+        ),
+        (
+            pa.timestamp("ns"),
+            datetime(2023, 10, 27, 0, 0, 0, 123456),
+            datetime(2023, 10, 27, 0, 0, 0, 123456),
+        ),
+    ],
+)
+def test_oracle_composite_partition_preserves_arrow_date_time(
+    monkeypatch, arrow_type, boundary, literal_value
+):
+    oracle_backend = pytest.importorskip("third_party.ibis.ibis_oracle")
+    source_client = oracle_backend.Backend()
+    target_client = oracle_backend.Backend()
+    for client in (source_client, target_client):
+        client.con = SimpleNamespace(dialect=oracle.dialect())
+        monkeypatch.setattr(
+            client,
+            "_get_sqla_table",
+            lambda name, **_: sa.Table(
+                name,
+                sa.MetaData(),
+                sa.Column("SRC_ID", sa.Integer),
+                sa.Column("SRC_DATE", sa.Date),
+                sa.Column("TGT_ID", sa.Integer),
+                sa.Column("TGT_DATE", sa.Date),
+            ),
+        )
+    source = ops.DatabaseTable(
+        "SOURCE_TABLE",
+        ibis.schema({"SRC_DATE": "date", "SRC_ID": "decimal(38, 0)"}),
+        source_client,
+    ).to_expr()
+    target = ops.DatabaseTable(
+        "TARGET_TABLE",
+        ibis.schema({"TGT_DATE": "date", "TGT_ID": "int64"}),
+        target_client,
+    ).to_expr()
+    builder = _partition_builder_for_tables(
+        monkeypatch,
+        source,
+        target,
+        [("SRC_ID", "TGT_ID"), ("SRC_DATE", "TGT_DATE")],
+        partitions=2,
+    )
+    arrow_keys = pa.table(
+        {
+            "SRC_DATE": pa.array([boundary - timedelta(days=1), boundary], arrow_type),
+            consts.DVT_POS_COL: [1, 3],
+            "SRC_ID": [5678.0, 5678.0],
+        }
+    )
+    # Oracle can return an integral NUMBER from a custom query as a float.
+    arrow_keys = _align_table_preserving_precision(
+        arrow_keys,
+        pa.schema(
+            [
+                ("SRC_DATE", pa.date32()),
+                (consts.DVT_POS_COL, pa.int64()),
+                ("SRC_ID", pa.decimal128(38, 0)),
+            ]
+        ),
+    )
+    monkeypatch.setattr(PartitionRowBuilder, "get_count", lambda self: 4)
+    monkeypatch.setattr(ibis.expr.types.Table, "to_pyarrow", lambda self: arrow_keys)
+
+    with mock.patch("ibis.literal", wraps=ibis.literal) as literal:
+        [(source_filters, target_filters)] = builder._get_partition_key_filters()
+    time_args = [
+        call.args[0]
+        for call in literal.call_args_list
+        if isinstance(call.args[0], date)
+    ]
+    assert time_args == [literal_value] * 4
+    assert all(
+        isinstance(arg, datetime) == isinstance(literal_value, datetime)
+        for arg in time_args
+    )
+    for id_col, date_col, filters in (
+        ("SRC_ID", "SRC_DATE", source_filters),
+        ("TGT_ID", "TGT_DATE", target_filters),
+    ):
+        upper, lower = filters
+        assert f'"{id_col}" < 5678 OR "{id_col}" = 5678 AND "{date_col}" < ' in upper
+        assert f'"{id_col}" > 5678 OR "{id_col}" = 5678 AND "{date_col}" >= ' in lower
+        assert "5678.0" not in upper + lower
+        assert consts.DVT_POS_COL not in upper + lower
+        value_text = (
+            literal_value.isoformat(sep=" ")
+            if isinstance(literal_value, datetime)
+            else literal_value.isoformat()
+        )
+        assert value_text in upper and value_text in lower

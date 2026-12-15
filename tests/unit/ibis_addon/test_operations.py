@@ -321,6 +321,47 @@ def test_teradata_decimal_literal_compiles():
     assert "12.340" not in sql
 
 
+@pytest.mark.parametrize("backend_name", ["mysql", "redshift", "snowflake"])
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("1234567890123456789012345678900", "1234567890123456789012345678900"),
+        ("0.000000001", "0.000000001"),
+        ("12345678901234567890.1200", "12345678901234567890.12"),
+    ],
+)
+def test_decimal_partition_comparison_compiles_with_fixed_point_literals(
+    backend_name, text, expected
+):
+    if backend_name == "mysql":
+        from ibis.backends.mysql.compiler import MySQLCompiler
+
+        compiler = MySQLCompiler
+        dialect = sa.dialects.mysql.dialect()
+    elif backend_name == "redshift":
+        from third_party.ibis.ibis_redshift.compiler import RedshiftCompiler
+
+        compiler = RedshiftCompiler
+        dialect = sa.dialects.postgresql.dialect()
+    else:
+        from importlib.metadata import PackageNotFoundError
+
+        try:
+            from ibis.backends.snowflake import SnowflakeCompiler
+            from snowflake.sqlalchemy import dialect as snowflake_dialect
+        except (ImportError, PackageNotFoundError):
+            pytest.skip("Snowflake compiler unavailable")
+        compiler = SnowflakeCompiler
+        dialect = snowflake_dialect()
+
+    value = decimal.Decimal(text)
+    scale = max(0, -value.as_tuple().exponent)
+    table = ibis.table({"id": dt.Decimal(38, scale)}, name="dvt_large_decimals")
+    expr = table.filter(table.id >= ibis.literal(value))
+    where = _compile_alchemy_where(compiler, table, expr, dialect=dialect)
+    assert where.endswith(f" >= {expected}")
+
+
 def test_bigquery_decimal_literal_trims_trailing_zeros():
     """Typed decimal literals carry trailing zeros to the formatter, literals should not.
 
