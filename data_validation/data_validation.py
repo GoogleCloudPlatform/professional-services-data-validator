@@ -21,7 +21,9 @@ import uuid
 from typing import TYPE_CHECKING
 
 import ibis
+import numpy
 import pandas
+import pyarrow as pa
 
 from data_validation import combiner, consts, metadata, util
 from data_validation.config_manager import ConfigManager
@@ -469,33 +471,32 @@ class DataValidation(object):
         self.run_metadata.end_time = datetime.datetime.now(datetime.timezone.utc)
         combiner.get_summary(self.run_metadata, result_table, source_tbl, target_tbl)
 
+        return self._add_run_metadata_columns(result_table, self.run_metadata)
+
+    @staticmethod
+    def _add_run_metadata_columns(
+        result_table: pa.Table, run_metadata: metadata.RunMetadata
+    ) -> pandas.DataFrame:
+        """Append run metadata columns and return the result DataFrame."""
+        num_rows = result_table.num_rows
+        utc_ts_type = pa.timestamp("us", tz="UTC")
+        for col_name, value, arrow_type in (
+            (consts.CONFIG_RUN_ID, run_metadata.run_id, pa.string()),
+            (consts.CONFIG_START_TIME, run_metadata.start_time, utc_ts_type),
+            (consts.CONFIG_END_TIME, run_metadata.end_time, utc_ts_type),
+        ):
+            result_table = result_table.append_column(
+                col_name,
+                pa.repeat(pa.scalar(value, type=arrow_type), num_rows),
+            )
         result_df = result_table.to_pandas(
             timestamp_as_object=False, coerce_temporal_nanoseconds=True
         )
 
-        num_rows = len(result_df)
-        result_df[consts.CONFIG_RUN_ID] = pandas.Series(
-            [self.run_metadata.run_id] * num_rows,
-            index=result_df.index,
-            dtype="object",
-        )
-        result_df[consts.CONFIG_LABELS] = pandas.Series(
-            [self.run_metadata.labels for _ in range(num_rows)],
-            index=result_df.index,
-            dtype="object",
-        )
-        result_df[consts.CONFIG_START_TIME] = pandas.Series(
-            pandas.to_datetime(
-                [self.run_metadata.start_time] * num_rows, utc=True
-            ).astype("datetime64[ns, UTC]"),
-            index=result_df.index,
-        )
-        result_df[consts.CONFIG_END_TIME] = pandas.Series(
-            pandas.to_datetime(
-                [self.run_metadata.end_time] * num_rows, utc=True
-            ).astype("datetime64[ns, UTC]"),
-            index=result_df.index,
-        )
+        # Keep labels as Python list-of-tuples; Arrow list columns become ndarrays in to_pandas().
+        labels_arr = numpy.empty(num_rows, dtype=object)
+        labels_arr.fill(run_metadata.labels)
+        result_df[consts.CONFIG_LABELS] = labels_arr
 
         return result_df
 

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import decimal
 import json
 import logging
@@ -29,7 +29,7 @@ import pytest
 # Import tabulate here because it is lazily loaded which fails when fakefs is in play.
 import tabulate  # noqa: F401
 
-from data_validation import consts
+from data_validation import consts, metadata
 from data_validation.result_handlers.bigquery import BQRH_NO_WRITE_MESSAGE
 
 SOURCE_TABLE_FILE_PATH = "source_table_data.json"
@@ -1224,3 +1224,70 @@ def test_execute_populates_run_metadata_columns_when_empty(module_under_test, fs
     assert client.run_metadata.end_time is not None
     assert str(result_df[consts.CONFIG_START_TIME].dtype) == "datetime64[ns, UTC]"
     assert str(result_df[consts.CONFIG_END_TIME].dtype) == "datetime64[ns, UTC]"
+
+
+@pytest.mark.parametrize(
+    "num_rows,labels,start_time,end_time",
+    [
+        (
+            2,
+            [("env", "dev"), ("team", "dvt")],
+            datetime(2026, 12, 14, 12, 0, 0, 123456, tzinfo=timezone.utc),
+            datetime(2026, 12, 14, 12, 0, 5, 654321, tzinfo=timezone.utc),
+        ),
+        (
+            2,
+            [],
+            datetime(2026, 12, 14, 12, 0, 0),
+            None,
+        ),
+        (
+            0,
+            [("env", "dev")],
+            None,
+            None,
+        ),
+    ],
+)
+def test_add_run_metadata_columns_edge_cases(
+    module_under_test, num_rows, labels, start_time, end_time
+):
+    """_add_run_metadata_columns handles empty tables, empty labels, and None/naive timestamps."""
+    table = pyarrow.table(
+        {
+            consts.VALIDATION_NAME: pyarrow.array(
+                ["col"] * num_rows, type=pyarrow.string()
+            )
+        }
+    )
+    run_meta = metadata.RunMetadata(
+        run_id=DUMMY_RUN_ID,
+        labels=labels,
+        start_time=start_time,
+        end_time=end_time,
+    )
+
+    result_df = module_under_test.DataValidation._add_run_metadata_columns(
+        table, run_meta
+    )
+
+    assert len(result_df) == num_rows
+    assert list(result_df[consts.CONFIG_RUN_ID]) == [DUMMY_RUN_ID] * num_rows
+    assert list(result_df[consts.CONFIG_LABELS]) == [labels] * num_rows
+    assert all(isinstance(v, list) for v in result_df[consts.CONFIG_LABELS])
+    assert str(result_df[consts.CONFIG_START_TIME].dtype) == "datetime64[ns, UTC]"
+    assert str(result_df[consts.CONFIG_END_TIME].dtype) == "datetime64[ns, UTC]"
+    if num_rows > 0:
+        if start_time is not None:
+            expected_start = (
+                start_time.replace(tzinfo=timezone.utc)
+                if start_time.tzinfo is None
+                else start_time
+            )
+            assert (result_df[consts.CONFIG_START_TIME] == expected_start).all()
+        else:
+            assert result_df[consts.CONFIG_START_TIME].isna().all()
+        if end_time is not None:
+            assert (result_df[consts.CONFIG_END_TIME] == end_time).all()
+        else:
+            assert result_df[consts.CONFIG_END_TIME].isna().all()
