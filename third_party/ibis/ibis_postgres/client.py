@@ -160,7 +160,10 @@ def _raw_column_metadata(
 
     assert (database and table) or query, "We should never receive all args=None"
     if database and table:
-        source = f'"{database}"."{table}"'
+        preparer = self.con.dialect.identifier_preparer
+        source = (
+            f"{preparer.quote_identifier(database)}.{preparer.quote_identifier(table)}"
+        )
     elif query:
         source = f"({query})"
 

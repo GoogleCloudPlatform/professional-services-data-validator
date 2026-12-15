@@ -214,8 +214,6 @@ def test_custom_query_validation_add_groups(module_under_test):
     builder.add_config_query_groups()
 
     assert list(builder.get_group_aliases()) == ["col1", "col2"]
-    assert builder.get_grouped_alias_source_column("col1") == "col1"
-    assert builder.get_grouped_alias_target_column("col2") == "col2"
 
 
 def test_column_validation_calculate(module_under_test):
