@@ -31,6 +31,7 @@ from tests.system.data_sources.common_functions import (
     id_column_row_validation_test,
     id_column_query_row_validation_test,
     id_type_test_assertions,
+    large_decimal_partition_test,
     null_not_null_assertions,
     raw_query_rows,
     raw_query_test,
@@ -216,7 +217,7 @@ def test_generate_partitions(tmp_path: pathlib.Path):
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
-def test_generate_partitions_large_decimal_pk():
+def test_generate_partitions_large_decimal_pk(tmp_path: pathlib.Path):
     """Test generate partitions on Oracle with a large decimal primary key."""
     expected_filter = [
         [
@@ -236,6 +237,7 @@ def test_generate_partitions_large_decimal_pk():
         partition_num=2,
         parts_per_file=2,
     )
+    large_decimal_partition_test(tmp_path)
 
 
 ##########################

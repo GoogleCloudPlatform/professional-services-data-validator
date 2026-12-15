@@ -28,6 +28,7 @@ from tests.system.data_sources.common_functions import (
     generate_and_run_table_partitions_test,
     id_column_row_validation_test,
     id_type_test_assertions,
+    large_decimal_partition_test,
     null_not_null_assertions,
     raw_query_test,
     row_validation_many_columns_test,
@@ -863,3 +864,11 @@ def test_connections_add(caplog, tmp_path, monkeypatch):
     connections_add_test(
         caplog, consts.SOURCE_TYPE_SYBASE, conn_args, tmp_path, monkeypatch
     )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_generate_partitions_large_decimal_keys(tmp_path: pathlib.Path):
+    large_decimal_partition_test(tmp_path, sc="bq-conn")

@@ -38,6 +38,7 @@ from data_validation.result_handlers.bigquery import BQRH_WRITE_MESSAGE
 from tests.system.data_sources.common_functions import (
     connections_add_test,
     generate_and_run_table_partitions_test,
+    large_decimal_partition_test,
     partition_table_test,
     partition_query_test,
     row_validation_many_columns_test,
@@ -1207,16 +1208,16 @@ def test_generate_partitions(mock_conn, tmp_path: pathlib.Path):
     "data_validation.state_manager.StateManager.get_connection_config",
     return_value=BQ_CONN,
 )
-def test_generate_partitions_large_decimal_pk(mock_conn):
+def test_generate_partitions_large_decimal_pk(mock_conn, tmp_path: pathlib.Path):
     """Test generate partitions on BigQuery with a large decimal primary key."""
     expected_filter = [
         [
-            "`id` < BIGNUMERIC '323456789012345678901234567890'",
-            "`id` >= BIGNUMERIC '323456789012345678901234567890'",
+            " `id` < CAST('323456789012345678901234567890' AS BIGNUMERIC)",
+            " `id` >= CAST('323456789012345678901234567890' AS BIGNUMERIC)",
         ],
         [
-            "`id` < BIGNUMERIC '323456789012345678901234567890'",
-            "`id` >= BIGNUMERIC '323456789012345678901234567890'",
+            " `id` < CAST('323456789012345678901234567890' AS BIGNUMERIC)",
+            " `id` >= CAST('323456789012345678901234567890' AS BIGNUMERIC)",
         ],
     ]
     partition_table_test(
@@ -1227,6 +1228,7 @@ def test_generate_partitions_large_decimal_pk(mock_conn):
         partition_num=2,
         parts_per_file=2,
     )
+    large_decimal_partition_test(tmp_path)
 
 
 @mock.patch(
