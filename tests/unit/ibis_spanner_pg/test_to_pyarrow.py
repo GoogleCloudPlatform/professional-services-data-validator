@@ -18,7 +18,9 @@ PostgreSQL NUMERIC (PG_NUMERIC) has no fixed precision and scale, so its Arrow d
 type is inferred from the values rather than taken from the Spanner field type.
 """
 
+import base64
 import decimal
+import hashlib
 from types import SimpleNamespace
 from unittest import mock
 
@@ -306,3 +308,57 @@ def test_execute_to_pyarrow_batches_pg_numeric():
         D("1.5000000000000000"),
         D("123.2500000000000000"),
     ]
+
+
+def test_record_batches_from_result_hex_columns():
+    """Only named BYTES columns are decoded to lowercase hex strings."""
+    digest = hashlib.sha256(b"dvt").digest()
+    raw = b"\x01\x02\xab\xcd"
+    fields = [
+        _field("id", Type(code=TypeCode.INT64)),
+        _field("hash__all", Type(code=TypeCode.BYTES)),
+        _field("col_bytes", Type(code=TypeCode.BYTES)),
+    ]
+    rows = [
+        [1, base64.b64encode(digest), base64.b64encode(raw)],
+        [2, None, None],
+    ]
+
+    schema, batches = record_batches_from_result(
+        _FakeResult(fields, rows),
+        hex_columns={"hash__all", "id"},
+    )
+
+    assert schema == pyarrow.schema(
+        [
+            pyarrow.field("id", pyarrow.int64()),
+            pyarrow.field("hash__all", pyarrow.string()),
+            pyarrow.field("col_bytes", pyarrow.binary()),
+        ]
+    )
+    assert pyarrow.Table.from_batches(batches).to_pylist() == [
+        {"id": 1, "hash__all": digest.hex(), "col_bytes": raw},
+        {"id": 2, "hash__all": None, "col_bytes": None},
+    ]
+
+
+def test_execute_to_pyarrow_batches_passes_hex_columns():
+    digest = hashlib.sha256(b"row").digest()
+    fields = [_field("hash__all", Type(code=TypeCode.BYTES))]
+    rows = [[base64.b64encode(digest)]]
+    database = mock.MagicMock()
+    snapshot = database.snapshot.return_value.__enter__.return_value
+    snapshot.execute_sql.return_value = _FakeResult(fields, rows)
+    fallback_schema = pyarrow.schema([pyarrow.field("hash__all", pyarrow.binary())])
+
+    reader = native.execute_to_pyarrow_batches(
+        database,
+        "SELECT sha256(CAST(s AS bytea)) AS hash__all FROM t",
+        fallback_schema,
+        hex_columns={"hash__all"},
+    )
+
+    assert reader.schema == pyarrow.schema(
+        [pyarrow.field("hash__all", pyarrow.string())]
+    )
+    assert reader.read_all().to_pylist() == [{"hash__all": digest.hex()}]

@@ -110,6 +110,19 @@ class RecordingSpannerClient:
         return table_name
 
 
+class RecordingSpannerPostgresClient:
+    name = "spanner_postgres"
+
+    def table(self, table_name, database=None, schema=None):
+        return table_name, database, schema
+
+    def get_schema(self, table_name, schema=None):
+        return table_name, schema
+
+    def _get_schema_using_query(self, query_str):
+        return query_str
+
+
 def _create_table_file(table_path, data):
     """Write JSON data to given file."""
     with open(table_path, "w") as f:
@@ -232,6 +245,34 @@ def test_get_ibis_table_schema_ignores_spanner_schema():
     schema = clients.get_ibis_table_schema(client, "ignored_schema", TABLE_NAME)
 
     assert schema == TABLE_NAME
+
+
+def test_spanner_postgres_not_sqlalchemy_backend():
+    client = RecordingSpannerPostgresClient()
+
+    assert clients.is_sqlalchemy_backend(client) is False
+
+
+def test_get_ibis_table_passes_spanner_postgres_schema():
+    client = RecordingSpannerPostgresClient()
+
+    table = clients.get_ibis_table(client, "pso_data_validator", TABLE_NAME)
+
+    assert table == (TABLE_NAME, None, "pso_data_validator")
+
+
+def test_get_ibis_table_schema_passes_spanner_postgres_schema():
+    client = RecordingSpannerPostgresClient()
+
+    schema = clients.get_ibis_table_schema(client, "pso_data_validator", TABLE_NAME)
+
+    assert schema == (TABLE_NAME, "pso_data_validator")
+
+
+def test_get_ibis_query_schema_calls_spanner_postgres_private_method():
+    client = RecordingSpannerPostgresClient()
+
+    assert clients.get_ibis_query_schema(client, "SELECT 1") == "SELECT 1"
 
 
 def test_import_oracle_client():

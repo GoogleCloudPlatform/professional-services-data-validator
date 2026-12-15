@@ -21,7 +21,7 @@ Everything here runs as a data query on a snapshot. The Admin API is never calle
 it consumes Admin API quota and needs permissions beyond roles/spanner.databaseReader.
 """
 
-from typing import Optional
+from typing import Collection, Optional
 
 from google.api_core import client_options
 from google.cloud import spanner
@@ -100,6 +100,7 @@ def execute_to_pyarrow_batches(
     sql: str,
     fallback_schema: pa.Schema,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
+    hex_columns: Collection[str] = (),
 ) -> pa.RecordBatchReader:
     """Run a query and return a RecordBatchReader of the results.
 
@@ -112,10 +113,14 @@ def execute_to_pyarrow_batches(
         sql: The query to run.
         fallback_schema: The schema to use if the result has no field metadata.
         chunk_size: Rows per record batch.
+        hex_columns: Output column names whose BYTES values should be decoded to
+            lowercase hex strings (pa.string()).
     """
     with database.snapshot() as snapshot:
         schema, batches = record_batches_from_result(
-            snapshot.execute_sql(sql), chunk_size=chunk_size
+            snapshot.execute_sql(sql),
+            chunk_size=chunk_size,
+            hex_columns=hex_columns,
         )
 
     if schema is None:

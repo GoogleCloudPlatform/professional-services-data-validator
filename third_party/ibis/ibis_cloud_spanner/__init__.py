@@ -105,7 +105,8 @@ class Backend(BaseSQLBackend):
                 created from the other arguments.
         """
         handles = (client, instance, database)
-        if all(handle is None for handle in handles):
+        opened_handles = all(handle is None for handle in handles)
+        if opened_handles:
             handles = create_spanner_handles(
                 instance_id,
                 database_id,
@@ -123,7 +124,8 @@ class Backend(BaseSQLBackend):
             self.data_instance,
             self.dataset,
         ) = parse_instance_and_dataset(instance_id, database_id)
-        self._check_database_dialect()
+        if opened_handles:
+            self._check_database_dialect()
 
     def _check_database_dialect(self) -> None:
         """Raise a clear exception if the database is not a GoogleSQL dialect database.

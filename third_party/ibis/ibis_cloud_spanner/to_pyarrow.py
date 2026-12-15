@@ -28,7 +28,7 @@ are then unified to one type.
 
 import base64
 import itertools
-from typing import Callable, Iterator, List, Optional, Tuple
+from typing import Callable, Collection, Iterator, List, Optional, Tuple
 
 import pyarrow as pa
 from google.cloud.spanner_v1.types import Type, TypeCode
@@ -76,6 +76,11 @@ def arrow_type_from_spanner_field(field_type: Type) -> pa.DataType:
         return _SCALAR_ARROW_TYPES[typ]
     except KeyError:
         raise TypeError(f"Unsupported Spanner data type: {typ.name}") from None
+
+
+def _decode_bytes_to_hex(value) -> str:
+    """Decode a base64 Spanner BYTES value into a lowercase hex string."""
+    return base64.b64decode(value).hex()
 
 
 def _value_converter(field_type: Type) -> Optional[Callable]:
@@ -242,17 +247,27 @@ def _record_batch_from_rows(
 
 
 def record_batches_from_result(
-    result, chunk_size: int = DEFAULT_CHUNK_SIZE
+    result,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    hex_columns: Collection[str] = (),
 ) -> Tuple[Optional[pa.Schema], List[pa.RecordBatch]]:
     """Read a Spanner StreamedResultSet into typed PyArrow record batches.
 
     The result must be read while its snapshot is open.
+
+    Args:
+        result: The Spanner StreamedResultSet to read.
+        chunk_size: Rows per record batch.
+        hex_columns: Output column names whose BYTES values should be decoded to
+            lowercase hex strings (pa.string()). Used for Spanner PostgreSQL
+            HashBytes columns because Spanner PG has no SQL hex function.
 
     Returns:
         The Arrow schema and record batches. The schema is None if the result has no field
         metadata, the caller should then fall back to the expected schema.
     """
     rows = iter(result)
+    hex_set = frozenset(hex_columns)
     schema = None
     converters = []
     pg_numeric = []
@@ -266,13 +281,18 @@ def record_batches_from_result(
             fields = metadata.row_type.fields if metadata else ()
             if not fields:
                 return None, []
-            schema = pa.schema(
-                [
-                    pa.field(field.name, arrow_type_from_spanner_field(field.type_))
-                    for field in fields
-                ]
-            )
-            converters = [_value_converter(field.type_) for field in fields]
+            schema_fields = []
+            converters = []
+            for field in fields:
+                if field.name in hex_set and _type_code(field.type_) == TypeCode.BYTES:
+                    schema_fields.append(pa.field(field.name, pa.string()))
+                    converters.append(_decode_bytes_to_hex)
+                else:
+                    schema_fields.append(
+                        pa.field(field.name, arrow_type_from_spanner_field(field.type_))
+                    )
+                    converters.append(_value_converter(field.type_))
+            schema = pa.schema(schema_fields)
             pg_numeric = [_is_pg_numeric_column(field.type_) for field in fields]
         if not chunk:
             break

@@ -12,19 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""System tests for Spanner databases using the PostgreSQL dialect.
-
-The PostgreSQL dialect is not currently supported by DVT, these tests confirm
-we fail early with a clear exception.
-"""
+"""System tests for Spanner databases using the PostgreSQL dialect."""
 
 import os
 from unittest import mock
 
-import pytest
-
-from data_validation import cli_tools, clients, consts, exceptions
-from tests.system.data_sources.common_functions import run_test_from_cli_args
+from data_validation import clients, consts
+from tests.system.data_sources.common_functions import column_validation_test
 
 PROJECT_ID = os.environ["PROJECT_ID"]
 SPANNER_INSTANCE = os.getenv("SPANNER_INSTANCE", "span1")
@@ -37,8 +31,6 @@ SPANNER_PG_CONN = {
     "database_id": SPANNER_PG_DATABASE,
 }
 
-POSTGRESQL_DIALECT_ERROR = "uses the PostgreSQL dialect which is not supported"
-
 
 def mock_get_connection_config(*args):
     if args[1] in ("spanner-pg-conn", "mock-conn"):
@@ -46,11 +38,11 @@ def mock_get_connection_config(*args):
 
 
 def test_get_data_client_postgresql_dialect():
-    """Connecting to a PostgreSQL dialect database raises a clear exception."""
-    with pytest.raises(exceptions.DataClientConnectionFailure) as exc_info:
-        _ = clients.get_data_client(SPANNER_PG_CONN)
-    assert POSTGRESQL_DIALECT_ERROR in str(exc_info.value)
-    assert SPANNER_PG_DATABASE in str(exc_info.value)
+    """Connecting to a PostgreSQL dialect database returns SpannerPostgresBackend."""
+    client = clients.get_data_client(SPANNER_PG_CONN, verify_connection=True)
+    assert client.name == "spanner_postgres"
+    assert "public" in client.list_databases()
+    assert "dvt_core_types" in client.list_tables(database="public")
 
 
 @mock.patch(
@@ -58,17 +50,16 @@ def test_get_data_client_postgresql_dialect():
     new=mock_get_connection_config,
 )
 def test_column_validation_postgresql_dialect():
-    """A validation command against a PostgreSQL dialect database raises a clear exception."""
-    parser = cli_tools.configure_arg_parser()
-    args = parser.parse_args(
-        [
-            "validate",
-            "column",
-            "-sc=mock-conn",
-            "-tc=mock-conn",
-            "-tbls=public.dvt_core_types",
-        ]
+    """Column validation smoke test against public.dvt_core_types."""
+    column_validation_test(
+        tables="public.dvt_core_types",
+        tc="mock-conn",
+        count_cols="*",
+        sum_cols="*",
+        min_cols="*",
+        max_cols="*",
+        avg_cols="*",
+        std_cols="*",
+        wildcard_include_string=True,
+        wildcard_include_timestamp=True,
     )
-    with pytest.raises(exceptions.DataClientConnectionFailure) as exc_info:
-        _ = run_test_from_cli_args(args)
-    assert POSTGRESQL_DIALECT_ERROR in str(exc_info.value)
