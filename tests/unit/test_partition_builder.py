@@ -709,6 +709,15 @@ def test_rows_per_partition_must_be_positive(value):
             ["0,1,2,3", "4,5,6,7", "8,9,10,11,12,13"],
         ),
         ("--rows-per-partition", 20, 10, 10, ["1 = 1"], ["1 = 1"]),
+        ("--rows-per-partition", 4, 4, 4, ["1 = 1"], ["1 = 1"]),
+        (
+            "--rows-per-partition",
+            4,
+            8,
+            8,
+            ["0,1,2,3", "4,5,6,7"],
+            ["0,1,2,3", "4,5,6,7"],
+        ),
         ("--rows-per-partition", 4, 0, 0, ["1 = 1"], ["1 = 1"]),
         ("--rows-per-partition", 4, 1, 1, ["1 = 1"], ["1 = 1"]),
         ("--rows-per-partition", 1, 3, 3, ["0", "1", "2"], ["0", "1", "2"]),
@@ -889,6 +898,57 @@ def test_rows_per_partition_generated_sql_filters(module_under_test):
             ).fetchall()
             actual.append([row[0] for row in rows])
         assert actual == expected
+
+
+@pytest.mark.parametrize("bad_side", [None, "source", "target"])
+def test_system_partition_helper_checks_coverage(bad_side):
+    from tests.system.data_sources import common_functions
+    from third_party.ibis.ibis_addon import operations
+
+    client = ibis.sqlite.connect(":memory:")
+    client.create_table("items", obj=pandas.DataFrame({"id": range(34)}))
+    config_manager = mock.Mock(
+        source_client=client,
+        target_client=client,
+        source_schema=None,
+        target_schema=None,
+        source_table="items",
+        target_table="items",
+    )
+    valid_filters = [
+        "id < 12",
+        "id >= 12 AND id < 22",
+        "id >= 22 AND id < 32",
+        "id >= 32",
+    ]
+    overlapping_filters = [valid_filters[0], valid_filters[0], *valid_filters[2:]]
+    source_filters = overlapping_filters if bad_side == "source" else valid_filters
+    target_filters = overlapping_filters if bad_side == "target" else valid_filters
+    builder = mock.Mock()
+    builder._get_partition_key_filters.return_value = [[source_filters, target_filters]]
+
+    with mock.patch.object(
+        common_functions.main,
+        "build_config_managers_from_args",
+        return_value=[config_manager],
+    ), mock.patch.object(
+        common_functions, "PartitionBuilder", return_value=builder
+    ), mock.patch.dict(
+        client.compiler.translator_class._registry,
+        {operations.RawSQL: operations.sa_format_raw_sql},
+    ):
+        kwargs = dict(
+            filters="id >= 2",
+            partition_num=None,
+            rows_per_partition=10,
+            expected_partition_count=4,
+            expected_partition_sizes=[10, 10, 10, 2],
+        )
+        if bad_side:
+            with pytest.raises(AssertionError):
+                common_functions.partition_table_test(**kwargs)
+        else:
+            common_functions.partition_table_test(**kwargs)
 
 
 def test_rows_per_partition_checks_file_limit_before_fetching_boundaries(
