@@ -14,7 +14,6 @@
 
 import argparse
 import os
-import re
 import shutil
 import pytest
 import json
@@ -1159,25 +1158,58 @@ def test_definitely_no_time_part_false_hour():
     assert PartitionBuilder._definitely_no_time_part(dt) is False
 
 
-@pytest.mark.parametrize("rows", [0, 1])
-@mock.patch("data_validation.partition_builder.ValidationBuilder")
-@mock.patch("data_validation.partition_builder.PartitionRowBuilder")
-def test_get_partition_key_filters_too_few_rows(
-    mock_row_builder, _mock_validation_builder, rows, module_under_test
+@pytest.mark.parametrize("source_rows", [0, 1])
+@pytest.mark.parametrize("target_rows", [0, 2])
+@pytest.mark.parametrize(
+    "partition_option", ["--partition-num", "--rows-per-partition"]
+)
+def test_single_partition_for_fewer_than_two_source_rows(
+    module_under_test, source_rows, target_rows, partition_option
 ):
-    """A source table with fewer than two rows cannot be split into partitions.
-
-    This should raise a clear PartitionBuilderException rather than an IndexError.
-    """
-    mock_row_builder.return_value.get_count.return_value = rows
-    config_manager = _generate_config_manager()
-    parser = cli_tools.configure_arg_parser()
-    mock_args = parser.parse_args(TABLE_PART_ARGS)
-
-    builder = module_under_test.PartitionBuilder([config_manager], mock_args)
-    expected = re.escape(
-        f"{config_manager.full_source_table} has {rows} row(s); "
-        "it must have at least 2 rows"
+    client = ibis.sqlite.connect(":memory:")
+    for table_name, row_count in (
+        ("source_table", source_rows),
+        ("target_table", target_rows),
+    ):
+        client.create_table(
+            table_name,
+            obj=pandas.DataFrame(
+                {"id": pandas.Series(range(row_count), dtype="int64")}
+            ),
+        )
+    config_manager = mock.Mock(
+        primary_keys=[{"source_column": "id", "target_column": "id"}],
+        source_client=client,
+        target_client=client,
+        source_schema=None,
+        target_schema=None,
+        source_table="source_table",
+        target_table="target_table",
+        source_query=None,
+        target_query=None,
     )
-    with pytest.raises(exceptions.PartitionBuilderException, match=expected):
-        builder._get_partition_key_filters()
+    query_builder = QueryBuilder([], [], [], [], [])
+    parser_args = TABLE_PART_ARGS.copy()
+    partition_index = parser_args.index("--partition-num")
+    parser_args[partition_index : partition_index + 2] = [partition_option, "4"]
+    builder = module_under_test.PartitionBuilder(
+        [config_manager], cli_tools.configure_arg_parser().parse_args(parser_args)
+    )
+
+    with mock.patch.object(
+        module_under_test, "ValidationBuilder"
+    ) as validation_builder:
+        validation_builder.return_value.source_builder = query_builder
+        validation_builder.return_value.target_builder = query_builder
+        partition_filters = builder._get_partition_key_filters()
+
+    assert partition_filters == [[["1 = 1"], ["1 = 1"]]]
+    source_filters, target_filters = partition_filters[0]
+    for table_name, partition_filter, expected_rows in (
+        ("source_table", source_filters[0], source_rows),
+        ("target_table", target_filters[0], target_rows),
+    ):
+        count = client.raw_sql(
+            f"SELECT COUNT(*) FROM {table_name} WHERE {partition_filter}"
+        ).fetchone()[0]
+        assert count == expected_rows

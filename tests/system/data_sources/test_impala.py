@@ -139,6 +139,7 @@ def test_schema_validation_bool():
     schema_validation_test(tables="pso_data_validator.dvt_bool", tc="mock-conn")
 
 
+@pytest.mark.skip(reason="Skipping test due to test data issue, see issue-1946")
 @pytest.mark.parametrize(
     "rows_per_partition,expected_partition_sizes",
     [(10, [10, 10, 10, 2]), (8, [8, 8, 8, 8]), (32, [32])],
