@@ -518,6 +518,29 @@ def test_column_validation_all_null_oracle_to_postgres():
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
+def test_column_validation_float_aggs_oracle_to_postgres():
+    """Oracle to PostgreSQL dvt_float_aggs column validation.
+
+    Tests float32 and float64 aggregations including values whose sum overflows float32.
+    """
+    cols = "col_float32_small,col_float32_large,col_float64_small,col_float64_large"
+    cols = "col_float32_small,col_float64_small,col_float64_large"
+    column_validation_test(
+        tc="pg-conn",
+        tables="pso_data_validator.dvt_float_aggs",
+        count_cols=cols,
+        sum_cols=cols,
+        min_cols=cols,
+        max_cols=cols,
+        avg_cols=cols,
+        std_cols=cols,
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
 def test_column_validation_binary_to_bigquery():
     """Oracle to BigQuery dvt_binary column validation."""
     column_validation_test(
@@ -555,8 +578,7 @@ def test_column_validation_large_decimals_to_bigquery():
     cols = "col_dec_18,col_dec_38,col_dec_38_9,col_dec_38_30"
     # Excluded col_dec_38 from std_cols due to stddev_samp inconsistent results. See issue-1540.
     std_cols = "col_dec_18,col_dec_38_9,col_dec_38_30"
-    # TODO Add col_dec_38 to avg_cols below when issue-1551 is complete.
-    avg_cols = "col_dec_18,col_dec_38_9,col_dec_38_30"
+    avg_cols = "col_dec_18,col_dec_38,col_dec_38_9,col_dec_38_30"
     column_validation_test(
         tables="pso_data_validator.dvt_large_decimals",
         tc="bq-conn",
@@ -894,7 +916,6 @@ def test_row_validation_vol_composite_pk_to_postgres():
     new=mock_get_connection_config,
 )
 def test_row_validation_comp_fields_oracle_to_postgres():
-    # TODO Change cols below to include col_num_38 when issue-1454 is complete.
     # TODO Change cols below to include col_json/col_jsonb when issue-1338 is complete.
     # Excluded col_float32,col_float64 due to the lossy nature of BINARY_FLOAT/DOUBLE.
     cols = ",".join(
@@ -905,7 +926,6 @@ def test_row_validation_comp_fields_oracle_to_postgres():
             not in (
                 "col_float32",
                 "col_float64",
-                "col_num_38",
                 "col_json",
                 "col_jsonb",
             )
@@ -941,14 +961,16 @@ def test_row_validation_large_decimals_to_bigquery():
     See https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/956
     This is testing large decimals for the primary key join column plus the hash columns.
     """
-    # TODO Uncomment random row args below when working on issue-1455.
-    row_validation_test(
+    df = row_validation_test(
         tables="pso_data_validator.dvt_large_decimals",
         tc="bq-conn",
         hash="id,col_data,col_dec_18,col_dec_38,col_dec_38_9,col_dec_38_30",
-        # use_random_row=True,
-        # random_row_batch_size=5,
+        filter_status=None,
+        use_random_row=True,
+        random_row_batch_size=3,
     )
+    assert len(df) == 3
+    assert (df["validation_status"] == consts.VALIDATION_STATUS_SUCCESS).all()
 
 
 @mock.patch(

@@ -27,6 +27,10 @@ from ibis.backends.base.sql.registry import (
     literal as ibis_literal,
     operation_registry,
 )
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    is_finite_decimal_literal,
+)
 from third_party.ibis.ibis_teradata.datatypes import ibis_type_to_teradata_type
 
 _operation_registry = operation_registry.copy()
@@ -63,7 +67,7 @@ def teradata_cast_string_to_bool(compiled_arg, from_, to):
         "CASE  "
         f"WHEN {compiled_arg} IN ('0','N') THEN 0 "
         f"WHEN {compiled_arg} IN ('1','Y') THEN 1 "
-        "ELSE TO_NUMBER(NULL) END"
+        "ELSE CAST(NULL AS INTEGER) END"
     )
 
 
@@ -72,7 +76,7 @@ def _teradata_cast_number_to_bool(compiled_arg, from_, to):
         "CASE  "
         f"WHEN {compiled_arg} IN (0) THEN 0 "
         f"WHEN {compiled_arg} IN (1) THEN 1 "
-        "ELSE TO_NUMBER(NULL) END"
+        "ELSE CAST(NULL AS INTEGER) END"
     )
 
 
@@ -350,10 +354,14 @@ def _string_literal_format(translator, op):
 
 def _literal(t, op):
     dtype = op.dtype
-    if dtype.is_string():
+    if op.value is None:
+        return "NULL"
+    elif dtype.is_string():
         return _string_literal_format(t, op)
     elif dtype.is_time():  # The base backend does not have a renderer for TIME Literals
         return f"TIME '{op.value.isoformat()}'"
+    elif is_finite_decimal_literal(op):
+        return format_decimal_literal(op.value)
     else:
         return ibis_literal(t, op)
 

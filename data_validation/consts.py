@@ -70,7 +70,6 @@ CONFIG_LIMIT = "limit"
 CONFIG_FILTERS = "filters"
 CONFIG_FILTER_SOURCE = "source"
 CONFIG_FILTER_TARGET = "target"
-CONFIG_MAX_RECURSIVE_QUERY_SIZE = "max_recursive_query_size"
 CONFIG_SOURCE_QUERY = "source_query"
 CONFIG_SOURCE_QUERY_FILE = "source_query_file"
 CONFIG_TARGET_QUERY = "target_query"
@@ -182,6 +181,8 @@ VALIDATION_STATUSES = [
 VALIDATION_DIFFERENCE = "difference"
 VALIDATION_PCT_DIFFERENCE = "pct_difference"
 VALIDATION_PCT_THRESHOLD = "pct_threshold"
+VALIDATION_PCT_SENSITIVITY = 0.000006  # Validation percentages below this are treated as 0. Relative sensitivity of float32.
+STD_SENSITIVITY = 0.0001  # Sensitivity threshold for standard deviation differences.
 
 NUM_RANDOM_ROWS = "num_random_rows"
 

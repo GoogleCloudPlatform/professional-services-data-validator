@@ -24,6 +24,7 @@ import pytest
 from data_validation import cli_tools, consts, gcs_helper
 
 TEST_CONN = '{"source_type":"Example"}'
+VALIDATE_COLUMN_ARGS = ["column", "-sc", "src", "-tc", "tgt", "-tbls", "a.b,c.d"]
 CLI_ARGS = {
     "command": "validate",
     "validate_cmd": "column",
@@ -1225,6 +1226,26 @@ def test_configs_run_concurrency():
     assert parser.parse_args(args).concurrency == 1
     assert parser.parse_args(args + ["--concurrency", "3"]).concurrency == 3
     assert parser.parse_args(args + ["--concurrency", "128"]).concurrency == 128
+
+
+@pytest.mark.parametrize(
+    "default_args,flagged_args",
+    [
+        (
+            ["configs", "run", "--config-dir", "configs"],
+            ["configs", "run", "--config-dir", "configs", "--continue-on-error"],
+        ),
+        (
+            ["validate"] + VALIDATE_COLUMN_ARGS,
+            ["validate", "--continue-on-error"] + VALIDATE_COLUMN_ARGS,
+        ),
+    ],
+)
+def test_continue_on_error_flag(default_args, flagged_args):
+    """--continue-on-error is off by default and can be enabled for validate and configs run."""
+    parser = cli_tools.configure_arg_parser()
+    assert parser.parse_args(default_args).continue_on_error is False
+    assert parser.parse_args(flagged_args).continue_on_error is True
 
 
 @pytest.mark.parametrize("concurrency", ["0", "-1", "many"])

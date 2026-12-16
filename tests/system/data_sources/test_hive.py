@@ -40,6 +40,7 @@ from tests.system.data_sources.common_functions import (
 )
 
 HIVE_HOST = os.getenv("HIVE_HOST", "localhost")
+HIVE_PORT = os.getenv("HIVE_PORT", "10000")
 HIVE_DATABASE = os.getenv("HIVE_DATABASE", "default")
 
 
@@ -49,7 +50,7 @@ HIVE_AUTH_MECH = os.getenv("HIVE_AUTH_MECH", "PLAIN")
 CONN = {
     consts.SOURCE_TYPE: consts.SOURCE_TYPE_IMPALA,
     "host": HIVE_HOST,
-    "port": 10000,
+    "port": int(HIVE_PORT),
     "database": HIVE_DATABASE,
     "auth_mechanism": HIVE_AUTH_MECH,
 }

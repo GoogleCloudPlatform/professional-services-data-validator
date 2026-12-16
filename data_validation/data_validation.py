@@ -12,15 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import json
 import logging
-import warnings
 from concurrent.futures import ThreadPoolExecutor
 import uuid
 from typing import TYPE_CHECKING
 
 import ibis
-import pandas
 
 from data_validation import combiner, consts, metadata, util
 from data_validation.config_manager import ConfigManager
@@ -112,12 +109,7 @@ class DataValidation(object):
             util.timed_call("Random row filter", self._add_random_row_filter)
 
         # Run correct execution for the given validation type
-        if self.config_manager.validation_type == consts.ROW_VALIDATION:
-            grouped_fields = self.validation_builder.pop_grouped_fields()
-            result_df = self.execute_recursive_validation(
-                self.validation_builder, grouped_fields
-            )
-        elif self.config_manager.validation_type == consts.SCHEMA_VALIDATION:
+        if self.config_manager.validation_type == consts.SCHEMA_VALIDATION:
             """Perform only schema validation"""
             result_df = util.timed_call(
                 "Schema validation", self.schema_validator.execute
@@ -127,6 +119,40 @@ class DataValidation(object):
 
         # Call Result Handler to Manage Results
         return self.result_handler.execute(result_df)
+
+    @staticmethod
+    def _prepare_pk_filter_values(
+        values: list,
+        col_type,
+        client,
+        raw_data_types: dict,
+        col_name: str,
+        is_binary: bool,
+    ) -> list:
+        """Format sampled PK values for query filtering on a specific backend.
+
+        values is a list of Python values from pyarrow.ChunkedArray.to_pylist(), nulls are None.
+        """
+        if is_binary:
+            # For binary ids we have a list of hex strings, each needs to be cast back to binary.
+            return [
+                ibis.literal(_).cast("binary") if _ is not None else _ for _ in values
+            ]
+        elif (
+            col_type.is_string()
+            and client.name == "oracle"
+            and ValidationBuilder.is_padded_char(client, raw_data_types, col_name)
+        ):
+            char_length = raw_data_types[col_name.casefold()][2]
+            return [
+                (
+                    key_value.ljust(char_length)
+                    if isinstance(key_value, str)
+                    else key_value
+                )
+                for key_value in values
+            ]
+        return list(values)
 
     def _add_random_row_filter(self):
         """Add random row filters to the validation builder."""
@@ -184,49 +210,40 @@ class DataValidation(object):
                     **{source_pk_column: query[source_pk_column].rstrip()}
                 )
 
-        random_rows = self.config_manager.source_client.execute(query)
-        if len(random_rows) == 0:
+        # Fetch with PyArrow, in the same way as validation queries, to avoid pandas
+        # coercing values (e.g. large decimals to float or integers with nulls to float).
+        random_rows = self.config_manager.source_client.to_pyarrow(query)
+        if random_rows.num_rows == 0:
             return
+
+        def _prepare_column(src_col: str, tgt_col: str) -> tuple:
+            raw_values = random_rows[src_col].to_pylist()
+            is_bin = src_col in binary_cols
+            col_type = query[src_col].type()
+            source_values = self._prepare_pk_filter_values(
+                raw_values,
+                col_type,
+                self.config_manager.source_client,
+                self.config_manager.get_source_raw_data_types(),
+                src_col,
+                is_bin,
+            )
+            target_values = self._prepare_pk_filter_values(
+                raw_values,
+                col_type,
+                self.config_manager.target_client,
+                self.config_manager.get_target_raw_data_types(),
+                tgt_col,
+                is_bin,
+            )
+            return source_values, target_values
 
         if len(source_pk_columns) == 1:
             source_pk_column = source_pk_columns[0]
             target_pk_column = target_pk_columns[0]
-            source_values = target_values = list(random_rows[source_pk_column])
-            if source_pk_column in binary_cols:
-                # For binary ids we have a list of hex strings for our IN list.
-                # Each of these needs to be cast back to binary.
-                target_values = source_values = [
-                    ibis.literal(_).cast("binary") for _ in source_values
-                ]
-            elif query[source_pk_column].type().is_string():
-                if (
-                    self.config_manager.source_client.name == "oracle"
-                    and ValidationBuilder.is_padded_char(
-                        self.config_manager.source_client,
-                        self.config_manager.get_source_raw_data_types(),
-                        source_pk_column,
-                    )
-                ):
-                    char_length = self.config_manager.get_source_raw_data_types()[
-                        source_pk_column
-                    ][2]
-                    source_values = [
-                        key_value.ljust(char_length) for key_value in source_values
-                    ]
-                if (
-                    self.config_manager.target_client.name == "oracle"
-                    and ValidationBuilder.is_padded_char(
-                        self.config_manager.target_client,
-                        self.config_manager.get_target_raw_data_types(),
-                        target_pk_column,
-                    )
-                ):
-                    char_length = self.config_manager.get_target_raw_data_types()[
-                        target_pk_column
-                    ][2]
-                    target_values = [
-                        key_value.ljust(char_length) for key_value in source_values
-                    ]
+            source_values, target_values = _prepare_column(
+                source_pk_column, target_pk_column
+            )
 
             filter_field = {
                 consts.CONFIG_TYPE: consts.FILTER_TYPE_ISIN,
@@ -238,183 +255,29 @@ class DataValidation(object):
 
             self.validation_builder.add_filter(filter_field)
         else:
-            source_df = random_rows[source_pk_columns].copy()
-            col_map = dict(zip(source_pk_columns, target_pk_columns))
-            target_df = source_df.rename(columns=col_map)
-
-            for src_col, tgt_col in zip(source_pk_columns, target_pk_columns):
-                if src_col in binary_cols:
-                    source_df[src_col] = [
-                        ibis.literal(_).cast("binary") if not pandas.isna(_) else _
-                        for _ in source_df[src_col]
-                    ]
-                    target_df[tgt_col] = [
-                        ibis.literal(_).cast("binary") if not pandas.isna(_) else _
-                        for _ in target_df[tgt_col]
-                    ]
-                else:
-                    if (
-                        self.config_manager.source_client.name == "oracle"
-                        and ValidationBuilder.is_padded_char(
-                            self.config_manager.source_client,
-                            self.config_manager.get_source_raw_data_types(),
-                            src_col,
-                        )
-                    ):
-                        char_length = self.config_manager.get_source_raw_data_types()[
-                            src_col
-                        ][2]
-                        source_df[src_col] = [
-                            (
-                                key_val.ljust(char_length)
-                                if isinstance(key_val, str)
-                                else key_val
-                            )
-                            for key_val in source_df[src_col]
-                        ]
-                    if (
-                        self.config_manager.target_client.name == "oracle"
-                        and ValidationBuilder.is_padded_char(
-                            self.config_manager.target_client,
-                            self.config_manager.get_target_raw_data_types(),
-                            tgt_col,
-                        )
-                    ):
-                        char_length = self.config_manager.get_target_raw_data_types()[
-                            tgt_col
-                        ][2]
-                        target_df[tgt_col] = [
-                            (
-                                key_val.ljust(char_length)
-                                if isinstance(key_val, str)
-                                else key_val
-                            )
-                            for key_val in target_df[tgt_col]
-                        ]
+            prepared_columns = [
+                _prepare_column(src_col, tgt_col)
+                for src_col, tgt_col in zip(source_pk_columns, target_pk_columns)
+            ]
+            # Transpose the prepared column lists into row tuples.
+            source_rows = list(zip(*(src for src, _ in prepared_columns)))
+            target_rows = list(zip(*(tgt for _, tgt in prepared_columns)))
 
             source_filter = FilterField.composite_isin(
                 self.config_manager.source_client,
                 source_pk_columns,
-                source_df,
+                source_rows,
             )
             target_filter = FilterField.composite_isin(
                 self.config_manager.target_client,
                 target_pk_columns,
-                target_df,
+                target_rows,
             )
 
             if source_filter:
                 self.validation_builder.source_builder.add_filter_field(source_filter)
             if target_filter:
                 self.validation_builder.target_builder.add_filter_field(target_filter)
-
-    def query_too_large(self, rows_df, grouped_fields):
-        """Return bool to dictate if another level of recursion
-        would create a too large result set.
-
-        Rules to define too large are:
-            - If any grouped fields remain, return False.
-                (assumes user added logical sized groups)
-            - Else, if next group size is larger
-                than the limit, return True.
-            - Finally return False if no covered case occured.
-        """
-        if len(grouped_fields) > 1:
-            return False
-
-        try:
-            count_df = rows_df[
-                rows_df[consts.AGGREGATION_TYPE] == consts.CONFIG_TYPE_COUNT
-            ]
-            for row in count_df.to_dict(orient="row"):
-                recursive_query_size = max(
-                    float(row[consts.SOURCE_AGG_VALUE]),
-                    float(row[consts.TARGET_AGG_VALUE]),
-                )
-                if recursive_query_size > self.config_manager.max_recursive_query_size:
-                    logging.warning("Query result is too large for recursion: %s", row)
-                    return True
-        except Exception:
-            logging.warning("Recursive values could not be cast to float.")
-            return False
-
-        return False
-
-    def execute_recursive_validation(self, validation_builder, grouped_fields):
-        """Recursive execution for Row validations.
-
-        This method executes aggregate queries, such as sum-of-hashes, on the
-        source and target tables. Where they differ, add to the GROUP BY
-        clause recursively until the individual row differences can be
-        identified.
-        """
-        past_results = []
-        if len(grouped_fields) > 0:
-            validation_builder.add_query_group(grouped_fields[0])
-            result_df = self._execute_validation(validation_builder)
-
-            for grouped_key in result_df[consts.GROUP_BY_COLUMNS].unique():
-                # Validations are viewed separtely, but queried together.
-                # We must treat them as a single item which failed or succeeded.
-                group_suceeded = True
-                grouped_key_df = result_df[
-                    result_df[consts.GROUP_BY_COLUMNS] == grouped_key
-                ]
-
-                if self.query_too_large(grouped_key_df, grouped_fields):
-                    past_results.append(grouped_key_df)
-                    continue
-
-                for row in grouped_key_df.to_dict(orient="row"):
-                    if row[consts.SOURCE_AGG_VALUE] == row[consts.TARGET_AGG_VALUE]:
-                        continue
-                    else:
-                        group_suceeded = False
-                        break
-
-                if group_suceeded:
-                    past_results.append(grouped_key_df)
-                else:
-                    recursive_validation_builder = validation_builder.clone()
-                    self._add_recursive_validation_filter(
-                        recursive_validation_builder, row
-                    )
-                    past_results.append(
-                        self.execute_recursive_validation(
-                            recursive_validation_builder, grouped_fields[1:]
-                        )
-                    )
-        elif self.config_manager.primary_keys and len(grouped_fields) == 0:
-            past_results.append(self._execute_validation(validation_builder))
-
-        # elif self.config_manager.primary_keys:
-        #     validation_builder.add_config_query_groups(self.config_manager.primary_keys)
-        #     validation_builder.add_config_query_groups(grouped_fields)
-
-        else:
-            warnings.warn(
-                "WARNING: No Primary Keys Suppplied in Row Validation", UserWarning
-            )
-            return None
-
-        return pandas.concat(past_results)
-
-    def _add_recursive_validation_filter(self, validation_builder, row):
-        """Return ValidationBuilder Configured for Next Recursive Search"""
-        group_by_columns = json.loads(row[consts.GROUP_BY_COLUMNS])
-        for alias, value in group_by_columns.items():
-            filter_field = {
-                consts.CONFIG_TYPE: consts.FILTER_TYPE_EQUALS,
-                consts.CONFIG_FILTER_SOURCE_COLUMN: validation_builder.get_grouped_alias_source_column(
-                    alias
-                ),
-                consts.CONFIG_FILTER_SOURCE_VALUE: value,
-                consts.CONFIG_FILTER_TARGET_COLUMN: validation_builder.get_grouped_alias_target_column(
-                    alias
-                ),
-                consts.CONFIG_FILTER_TARGET_VALUE: value,
-            }
-            validation_builder.add_filter(filter_field)
 
     def _execute_validation(self, validation_builder):
         """Execute Against a Supplied Validation Builder"""
@@ -450,7 +313,7 @@ class DataValidation(object):
                 executor.submit(
                     util.timed_call,
                     "Source query",
-                    self.config_manager.source_client.execute,
+                    self.config_manager.source_client.to_pyarrow,
                     source_query,
                 )
             )
@@ -458,20 +321,20 @@ class DataValidation(object):
                 executor.submit(
                     util.timed_call,
                     "Target query",
-                    self.config_manager.target_client.execute,
+                    self.config_manager.target_client.to_pyarrow,
                     target_query,
                 )
             )
-            source_df = futures[0].result()
-            target_df = futures[1].result()
+            source_tbl = futures[0].result()
+            target_tbl = futures[1].result()
 
         try:
             result_df = util.timed_call(
                 "Generate report",
                 combiner.generate_report,
                 self.run_metadata,
-                source_df,
-                target_df,
+                source_tbl,
+                target_tbl,
                 join_on_fields=join_on_fields,
                 is_value_comparison=is_value_comparison,
                 verbose=self.verbose,
@@ -479,11 +342,11 @@ class DataValidation(object):
         except Exception as e:
             if self.verbose:
                 logging.error("-- ** Logging Source DF ** --")
-                logging.error(source_df.dtypes)
-                logging.error(source_df)
+                logging.error(source_tbl.schema)
+                logging.error(source_tbl)
                 logging.error("-- ** Logging Target DF ** --")
-                logging.error(target_df.dtypes)
-                logging.error(target_df)
+                logging.error(target_tbl.schema)
+                logging.error(target_tbl)
             raise e
 
         return result_df

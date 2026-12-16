@@ -47,8 +47,15 @@ class Db2Type(AlchemyType):
 
     @classmethod
     def to_ibis(cls, typ: sat.TypeEngine, nullable: bool = True) -> dt.DataType:
-        if isinstance(typ, sat.BINARY):
+        # ibm-db-sa >= 0.5.0 reflects FOR BIT DATA columns as VARBINARY/BINARY
+        # directly, bypassing ischema_names, so VARBINARY is not always mapped
+        # to BINARY above.
+        if isinstance(typ, (sat.BINARY, sat.VARBINARY)):
             return dt.Binary(nullable=nullable)
+        if isinstance(typ, sat.DOUBLE):
+            # DECFLOAT is mapped to DOUBLE above. ibm-db-sa >= 0.5.0 also passes a
+            # precision (16 or 34), which Ibis would turn into decimal(16/34).
+            return dt.Decimal(nullable=nullable)
         return super().to_ibis(typ, nullable=nullable)
 
 
