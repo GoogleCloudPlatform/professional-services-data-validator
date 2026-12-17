@@ -50,7 +50,6 @@ BLACK_PATHS = (
 LINT_PACKAGES = ["flake8", "black==26.10.1"]
 UNIT_PACKAGES = [
     "pyfakefs",
-    "freezegun",
     "oracledb",
     "teradatasql",
     "snowflake-sqlalchemy<2.0.0",
