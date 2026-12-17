@@ -229,11 +229,6 @@ class ConfigManager(object):
         return self._config.get(consts.CONFIG_CASE_INSENSITIVE_MATCH) or False
 
     @property
-    def max_recursive_query_size(self):
-        """Return Aggregates from Config"""
-        return self._config.get(consts.CONFIG_MAX_RECURSIVE_QUERY_SIZE, 50000)
-
-    @property
     def aggregates(self):
         """Return Aggregates from Config"""
         return self._config.get(consts.CONFIG_AGGREGATES, [])

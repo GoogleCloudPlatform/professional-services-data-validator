@@ -144,6 +144,26 @@ QUERY_PARTITION_FILTER = [
 ]
 
 
+@pytest.mark.parametrize(
+    "rows_per_partition,expected_partition_sizes",
+    [(10, [10, 10, 10, 2]), (8, [8, 8, 8, 8]), (32, [32])],
+)
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_generate_partitions_rows_per_partition(
+    rows_per_partition, expected_partition_sizes
+):
+    partition_table_test(
+        tables="PSO_DATA_VALIDATOR.PUBLIC.TEST_GENERATE_PARTITIONS_V2",
+        partition_num=None,
+        rows_per_partition=rows_per_partition,
+        expected_partition_count=len(expected_partition_sizes),
+        expected_partition_sizes=expected_partition_sizes,
+    )
+
+
 @mock.patch(
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
@@ -298,8 +318,7 @@ def test_column_validation_tricky_dates_to_bigquery():
 )
 def test_column_validation_large_decimals_to_bigquery():
     """Snowflake to BigQuery dvt_large_decimals column validation."""
-    # TODO Add col_dec_38 to cols when issue-1360 has been resolved.
-    cols = "col_dec_18,col_dec_38_9,col_dec_38_30"
+    cols = "col_dec_18,col_dec_38_9,col_dec_38_30,col_dec_38"
     column_validation_test(
         tables="PSO_DATA_VALIDATOR.PUBLIC.DVT_LARGE_DECIMALS=pso_data_validator.dvt_large_decimals",
         tc="bq-conn",

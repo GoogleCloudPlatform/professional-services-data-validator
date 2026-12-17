@@ -402,8 +402,7 @@ def test_column_validation_decimals_to_bigquery():
 )
 def test_column_validation_large_decimals_to_bigquery():
     """Teradata to BigQuery dvt_large_decimals column validation."""
-    # TODO Add col_dec_38 to cols when issue-1360 has been resolved.
-    cols = "col_dec_18,col_dec_38_9,col_dec_38_30"
+    cols = "col_dec_18,col_dec_38_9,col_dec_38_30,col_dec_38"
     # Teradata stddev_samp returns REAL. This is incompatible with stddev_samp
     # from other engines when the inputs have precision > float64. Therefore
     # we have excluded std_cols from the test below.
@@ -545,6 +544,27 @@ EXPECTED_PARTITION_FILTER = [
         "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. Paul''s') OR ((\"course_id\" = 'St. Paul''s') AND ((\"quarter_id\" > 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" > '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" > '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" >= 0)))))))))",
     ],
 ]
+
+
+@pytest.mark.parametrize(
+    "rows_per_partition,expected_partition_sizes",
+    [(10, [10, 6]), (8, [8, 8]), (16, [16])],
+)
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_generate_partitions_rows_per_partition(
+    rows_per_partition, expected_partition_sizes
+):
+    partition_table_test(
+        tables="udf.test_generate_partitions_v2",
+        filters="course_id LIKE 'St. %''s'",
+        partition_num=None,
+        rows_per_partition=rows_per_partition,
+        expected_partition_count=len(expected_partition_sizes),
+        expected_partition_sizes=expected_partition_sizes,
+    )
 
 
 @mock.patch(
