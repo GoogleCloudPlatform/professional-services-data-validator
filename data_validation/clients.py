@@ -272,6 +272,7 @@ def get_ibis_table(client, schema_name, table_name, database_name=None):
     elif client.name in [
         "oracle",
         "postgres",
+        "spanner_postgres",
         "db2",
         "db2_zos",
         "mssql",

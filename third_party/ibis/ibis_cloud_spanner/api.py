@@ -15,6 +15,14 @@
 import google.cloud.spanner  # noqa: F401, fail early if spanner is missing
 
 from third_party.ibis.ibis_cloud_spanner import Backend as SpannerBackend
+from third_party.ibis.ibis_cloud_spanner.native import (
+    SPANNER_DIALECT_POSTGRESQL,
+    create_spanner_handles,
+    detect_database_dialect,
+)
+from third_party.ibis.ibis_spanner_postgres import (
+    Backend as SpannerPostgresBackend,
+)
 
 
 def spanner_connect(
@@ -26,6 +34,9 @@ def spanner_connect(
 ):
     """Create a Cloud Spanner Backend for use with Ibis.
 
+    Detects the database dialect using a data query and returns the matching
+    backend (GoogleSQL or PostgreSQL dialect).
+
     Parameters
     ----------
     instance_id : str
@@ -35,12 +46,25 @@ def spanner_connect(
     project_id  : str (Optional)
         The ID of the project which owns the instances, tables and data.
     """
-    backend = SpannerBackend()
+    client, instance, database = create_spanner_handles(
+        instance_id=instance_id,
+        database_id=database_id,
+        project_id=project_id,
+        credentials=credentials,
+        api_endpoint=api_endpoint,
+    )
+    if detect_database_dialect(database) == SPANNER_DIALECT_POSTGRESQL:
+        backend = SpannerPostgresBackend()
+    else:
+        backend = SpannerBackend()
     backend.do_connect(
         instance_id=instance_id,
         database_id=database_id,
         project_id=project_id,
         credentials=credentials,
         api_endpoint=api_endpoint,
+        client=client,
+        instance=instance,
+        database=database,
     )
     return backend

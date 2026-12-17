@@ -22,6 +22,7 @@ from data_validation.query_builder.query_builder import FilterField
 
 from third_party.ibis.ibis_bigquery import Backend as BigQueryBackend
 from third_party.ibis.ibis_cloud_spanner import Backend as SpannerBackend
+from third_party.ibis.ibis_spanner_postgres import Backend as SpannerPostgresBackend
 
 
 def test_filter_field_and():
@@ -164,6 +165,7 @@ def test_backend_class_tuple_in_supported():
 
     assert BigQueryBackend().dvt_tuple_in_supported() is True
     assert SpannerBackend().dvt_tuple_in_supported() is True
+    assert SpannerPostgresBackend().dvt_tuple_in_supported() is True
 
     try:
         from third_party.ibis.ibis_sybase import Backend as SybaseBackend
@@ -241,6 +243,29 @@ def test_compile_tuple_in_timestamps_and_dates():
             assert "'2026-08-04 07:12:44'" in sql_str
             assert "'2026-08-04'" in sql_str
             assert "NULL" in sql_str
+
+
+def test_compile_tuple_in_timestamps_and_dates_spanner_postgres():
+    """Spanner PG attaches UTC to naive timestamps and casts to timestamptz."""
+    tz_plus_2 = datetime.timezone(datetime.timedelta(hours=2))
+    rows = [
+        (1, datetime.datetime(2026, 8, 4, 7, 12, 44)),
+        (2, datetime.datetime(2026, 8, 4, 7, 12, 44, 123456, tzinfo=tz_plus_2)),
+        (3, datetime.date(2026, 8, 4)),
+        (4, None),
+    ]
+    mock_client = mock.MagicMock()
+    mock_client.name = "spanner_postgres"
+    mock_client.dvt_tuple_in_supported.return_value = True
+
+    ff = FilterField.composite_isin(mock_client, ["id", "ts"], rows)
+    table = ibis.table([("id", "int64"), ("ts", "timestamp('UTC')")], name="t")
+    sql_str = str(ff.compile(table))
+
+    assert "'2026-08-04 07:12:44+00:00'::timestamptz" in sql_str
+    assert "'2026-08-04 07:12:44.123456+02:00'::timestamptz" in sql_str
+    assert "(3, '2026-08-04')" in sql_str
+    assert "(4, NULL)" in sql_str
 
 
 def test_compile_tuple_in_decimals():

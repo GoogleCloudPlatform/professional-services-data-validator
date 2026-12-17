@@ -28,6 +28,7 @@ from data_validation import consts
 import third_party.ibis.ibis_addon.operations  # noqa: F401
 from third_party.ibis.ibis_cloud_spanner.compiler import SpannerCompiler
 from third_party.ibis.ibis_redshift.compiler import RedshiftCompiler
+from third_party.ibis.ibis_spanner_postgres.compiler import SpannerPostgresCompiler
 
 try:
     from ibis.backends.snowflake import SnowflakeCompiler
@@ -141,6 +142,12 @@ HASHBYTES_COMPILER_CASES = [
         id="spanner",
     ),
     pytest.param(
+        SpannerPostgresCompiler,
+        ["sha256(CAST(t0.s AS BYTEA))"],
+        ["encode(", "convert_to("],
+        id="spanner_postgres",
+    ),
+    pytest.param(
         SnowflakeCompiler,
         ['sha2(t0."s")'],
         [],
@@ -215,6 +222,12 @@ BINARY_LENGTH_COMPILER_CASES = [
         ["length(t0.`b`)"],
         [":length"],
         id="spanner",
+    ),
+    pytest.param(
+        SpannerPostgresCompiler,
+        ["length(t0.b)"],
+        [],
+        id="spanner_postgres",
     ),
     pytest.param(
         SnowflakeCompiler,

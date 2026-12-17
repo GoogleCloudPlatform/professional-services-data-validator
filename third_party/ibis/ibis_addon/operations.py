@@ -69,6 +69,12 @@ import third_party.ibis.ibis_postgres  # noqa
 
 from third_party.ibis.ibis_cloud_spanner.compiler import SpannerExprTranslator
 from third_party.ibis.ibis_redshift.compiler import RedShiftExprTranslator
+from third_party.ibis.ibis_spanner_postgres.compiler import (
+    SpannerPostgresExprTranslator,
+)
+from third_party.ibis.ibis_spanner_postgres import (
+    registry as spanner_postgres_registry,
+)
 
 from third_party.ibis.ibis_mssql import registry as mssql_registry
 from third_party.ibis.ibis_bigquery import registry as bigquery_registry
@@ -466,6 +472,12 @@ if Db2zOSExprTranslator:
 SpannerExprTranslator._registry[RawSQL] = format_raw_sql
 SpannerExprTranslator._registry[ops.HashBytes] = bigquery_registry.format_hashbytes
 SpannerExprTranslator._registry[BinaryLength] = fixed_arity("length", 1)
+
+SpannerPostgresExprTranslator._registry[RawSQL] = sa_format_raw_sql
+SpannerPostgresExprTranslator._registry[BinaryLength] = sa_format_binary_length
+SpannerPostgresExprTranslator._registry[PaddedCharLength] = (
+    spanner_postgres_registry.sa_format_padded_char_length
+)
 
 if TeradataExprTranslator:
     TeradataExprTranslator._registry[RawSQL] = format_raw_sql
