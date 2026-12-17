@@ -12,13 +12,35 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""System tests for Spanner databases using the PostgreSQL dialect."""
+"""System tests for Spanner databases using the PostgreSQL dialect.
 
+Test tables are defined in tests/resources/spanner_pg_test_tables.sql. They mirror
+the GoogleSQL Spanner test tables under the pso_data_validator schema.
+"""
+
+import json
 import os
 from unittest import mock
 
-from data_validation import clients, consts
-from tests.system.data_sources.common_functions import column_validation_test
+from data_validation import (
+    cli_tools,
+    clients,
+    consts,
+    find_tables,
+)
+from tests.system.data_sources.common_functions import (
+    DVT_CORE_TYPES_COLUMNS,
+    DVT_TRICKY_DATES_COLUMNS,
+    column_validation_test,
+    connections_add_test,
+    custom_query_validation_test,
+    find_tables_test,
+    null_not_null_assertions,
+    raw_query_test,
+    run_test_from_cli_args,
+    schema_validation_test,
+)
+from tests.system.data_sources.test_bigquery import BQ_CONN
 
 PROJECT_ID = os.environ["PROJECT_ID"]
 SPANNER_INSTANCE = os.getenv("SPANNER_INSTANCE", "span1")
@@ -31,35 +53,408 @@ SPANNER_PG_CONN = {
     "database_id": SPANNER_PG_DATABASE,
 }
 
+# Spanner PostgreSQL numeric has no precision or scale. BigQuery's dvt_core_types uses
+# NUMERIC (decimal(38,9)) and BIGNUMERIC (decimal(76,38)).
+DECIMAL_ALLOW_LIST = "decimal:decimal(38,9),decimal:decimal(76,38)"
+
 
 def mock_get_connection_config(*args):
     if args[1] in ("spanner-pg-conn", "mock-conn"):
         return SPANNER_PG_CONN
+    elif args[1] == "bq-conn":
+        return BQ_CONN
 
 
-def test_get_data_client_postgresql_dialect():
-    """Connecting to a PostgreSQL dialect database returns SpannerPostgresBackend."""
-    client = clients.get_data_client(SPANNER_PG_CONN, verify_connection=True)
-    assert client.name == "spanner_postgres"
-    assert "public" in client.list_databases()
-    assert "dvt_core_types" in client.list_tables(database="public")
+###############################
+# SCHEMA VALIDATION
+###############################
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_schema_validation_core_types():
+    """Spanner PostgreSQL to Spanner PostgreSQL dvt_core_types schema validation."""
+    schema_validation_test(tables="pso_data_validator.dvt_core_types", tc="mock-conn")
 
 
 @mock.patch(
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
-def test_column_validation_postgresql_dialect():
-    """Column validation smoke test against public.dvt_core_types."""
-    column_validation_test(
-        tables="public.dvt_core_types",
+def test_schema_validation_core_types_to_bigquery():
+    """Spanner PostgreSQL to BigQuery dvt_core_types schema validation."""
+    schema_validation_test(
+        tables="pso_data_validator.dvt_core_types",
+        tc="bq-conn",
+        allow_list=(
+            # BigQuery does not have a float32 type.
+            "float32:float64,"
+            # Spanner does not have a timezone-naive datetime type.
+            "timestamp('UTC'):timestamp,"
+            + DECIMAL_ALLOW_LIST
+        ),
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_schema_validation_not_null_vs_nullable():
+    """Compares a source table with a BigQuery target and ensure we match/fail on not null/nullable correctly."""
+    parser = cli_tools.configure_arg_parser()
+    args = parser.parse_args(
+        [
+            "validate",
+            "schema",
+            "-sc=mock-conn",
+            "-tc=bq-conn",
+            "-tbls=pso_data_validator.dvt_null_not_null",
+            # Spanner does not have a timezone-naive datetime type.
+            "--allow-list=timestamp('UTC'):timestamp,!timestamp('UTC'):!timestamp",
+        ]
+    )
+    df = run_test_from_cli_args(args)
+    null_not_null_assertions(df)
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_schema_validation_reserved_words():
+    """Test schema validation on a table with reserved words in column names."""
+    schema_validation_test(
+        tables="pso_data_validator.dvt_reserved_word_columns",
         tc="mock-conn",
-        count_cols="*",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_schema_validation_bool():
+    """Spanner PostgreSQL to Spanner PostgreSQL dvt_bool schema validation."""
+    schema_validation_test(tables="pso_data_validator.dvt_bool", tc="mock-conn")
+
+
+###############################
+# COLUMN VALIDATION
+###############################
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_core_types():
+    """Spanner PostgreSQL to Spanner PostgreSQL dvt_core_types column validation."""
+    column_validation_test(
+        tc="mock-conn",
+        tables="pso_data_validator.dvt_core_types",
+        filters="id>0 AND col_int8>0",
+        grouped_columns="col_varchar_30",
         sum_cols="*",
         min_cols="*",
         max_cols="*",
         avg_cols="*",
         std_cols="*",
-        wildcard_include_string=True,
         wildcard_include_timestamp=True,
     )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_core_types_to_bigquery():
+    """Spanner PostgreSQL to BigQuery dvt_core_types column validation."""
+    # Excluded col_float32 because BigQuery does not have an exact same type and
+    # float32/64 are lossy and cannot be compared.
+    # Excluded col_datetime because Spanner stores it as a timezone-aware TIMESTAMP
+    # (interpreted in America/Los_Angeles) while BigQuery stores naive DATETIME
+    # (see issue-1061).
+    cols = ",".join(
+        [
+            _
+            for _ in DVT_CORE_TYPES_COLUMNS
+            if _ not in ("id", "col_float32", "col_datetime")
+        ]
+    )
+    column_validation_test(
+        tc="bq-conn",
+        tables="pso_data_validator.dvt_core_types",
+        grouped_columns="col_varchar_30",
+        sum_cols=cols,
+        min_cols=cols,
+        max_cols=cols,
+        avg_cols=cols,
+        std_cols=cols,
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_many_columns():
+    """dvt_many_cols column validation."""
+    column_validation_test(
+        tc="mock-conn",
+        tables="pso_data_validator.dvt_many_cols",
+        count_cols="*",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_decimals_to_bigquery():
+    """dvt_decimals column validation."""
+    cols = "col_dec_16_8"
+    column_validation_test(
+        tables="pso_data_validator.dvt_decimals",
+        tc="bq-conn",
+        count_cols=cols,
+        min_cols=cols,
+        sum_cols=cols,
+        avg_cols=cols,
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_large_decimals_to_bigquery():
+    """Spanner PostgreSQL to BigQuery dvt_large_decimals column validation."""
+    cols = "col_dec_18,col_dec_38_9"
+    column_validation_test(
+        tables="pso_data_validator.dvt_large_decimals",
+        tc="bq-conn",
+        count_cols=cols,
+        min_cols=cols,
+        sum_cols=cols,
+        avg_cols=cols,
+        std_cols=cols,
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_large_decimals_to_bigquery_mismatch():
+    """Spanner PostgreSQL to BigQuery dvt_large_decimals column validation on columns we expect to have a mismatch.
+
+    Regression test for:
+      https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1007
+    """
+    cols = "col_dec_18_fail,col_dec_18_1_fail"
+    df = column_validation_test(
+        tables="pso_data_validator.dvt_large_decimals",
+        tc="bq-conn",
+        count_cols=cols,
+        sum_cols=cols,
+        expected_rows=2,
+    )
+    assert "sum__col_dec_18_fail" in df[consts.VALIDATION_NAME].values
+    assert "sum__col_dec_18_1_fail" in df[consts.VALIDATION_NAME].values
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_tricky_dates_to_bigquery():
+    """Test with date values that are at the extremes, e.g. 9999-12-31."""
+    cols = ",".join(DVT_TRICKY_DATES_COLUMNS)
+    column_validation_test(
+        tc="bq-conn",
+        tables="pso_data_validator.dvt_tricky_dates",
+        min_cols=cols,
+        max_cols=cols,
+        sum_cols=cols,
+        grouped_columns="id",
+        wildcard_include_timestamp=True,
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_reserved_words():
+    """Test column validation on a table with reserved words in column names."""
+    column_validation_test(
+        tc="mock-conn",
+        tables="pso_data_validator.dvt_reserved_word_columns",
+        count_cols="*",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_pangrams_to_bigquery():
+    """Spanner PostgreSQL to BigQuery dvt_pangrams column validation.
+    This is testing comparisons across a wider set of characters than standard test data.
+    """
+    column_validation_test(
+        tc="bq-conn",
+        tables="pso_data_validator.dvt_pangrams",
+        sum_cols="words",
+        min_cols="words",
+        max_cols="words",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_uuid_to_bigquery():
+    """Test column validation with UUID column and primary key to BigQuery."""
+    column_validation_test(
+        tables="pso_data_validator.dvt_uuid_id",
+        count_cols="*",
+        sum_cols="*",
+        min_cols="*",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_uuid_from_bigquery():
+    """Test column validation with BigQuery STRING UUIDs as source and Spanner PostgreSQL uuid as target."""
+    parser = cli_tools.configure_arg_parser()
+    args = parser.parse_args(
+        [
+            "validate",
+            "column",
+            "-sc=bq-conn",
+            "-tc=spanner-pg-conn",
+            "-tbls=pso_data_validator.dvt_uuid_id",
+            "--filter-status=fail",
+            "--count=*",
+            "--min=*",
+            "--max=*",
+        ]
+    )
+    df = run_test_from_cli_args(args)
+    assert len(df) == 0, f"Unexpected validation failures: {df}"
+
+
+###############################
+# CUSTOM QUERY VALIDATIONS
+###############################
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_custom_query_validation_core_types():
+    """Spanner PostgreSQL to Spanner PostgreSQL dvt_core_types custom-query validation."""
+    custom_query_validation_test(
+        tc="mock-conn",
+        count_cols="*",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_custom_query_column_validation_core_types_to_bigquery():
+    """Spanner PostgreSQL to BigQuery dvt_core_types custom-query column validation."""
+    custom_query_validation_test(
+        tc="bq-conn",
+        count_cols="*",
+    )
+
+
+####################
+# CONNECTIONS TESTS
+####################
+def test_get_data_client_postgresql_dialect():
+    """Connecting to a PostgreSQL dialect database returns SpannerPostgresBackend."""
+    client = clients.get_data_client(SPANNER_PG_CONN, verify_connection=True)
+    assert client.name == "spanner_postgres"
+    assert "pso_data_validator" in client.list_databases()
+    assert "dvt_core_types" in client.list_tables(database="pso_data_validator")
+
+
+def test_connections_add(caplog, tmp_path, monkeypatch):
+    """Test data-validation connections add command."""
+    conn_args = [
+        "--project-id",
+        PROJECT_ID,
+        "--instance-id",
+        SPANNER_INSTANCE,
+        "--database-id",
+        SPANNER_PG_DATABASE,
+    ]
+    connections_add_test(
+        caplog, consts.SOURCE_TYPE_SPANNER, conn_args, tmp_path, monkeypatch
+    )
+
+
+##################
+# RAW QUERY TESTS
+##################
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_raw_query_dvt_row_types(capsys):
+    """Test data-validation query command."""
+    raw_query_test(capsys, table="pso_data_validator.dvt_core_types")
+
+
+##############################
+# FIND-TABLE VALIDATION TESTS
+##############################
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_find_tables():
+    """Spanner PostgreSQL to BigQuery test of find-tables command."""
+    find_tables_test()
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_find_views_and_tables():
+    """Spanner PostgreSQL to BigQuery test of find-tables command including views."""
+    find_tables_test(include_views=True)
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_find_tables_same_connection():
+    """Spanner PostgreSQL to Spanner PostgreSQL find-tables, views are excluded by default."""
+    parser = cli_tools.configure_arg_parser()
+    args = parser.parse_args(
+        [
+            "find-tables",
+            "-sc=mock-conn",
+            "-tc=mock-conn",
+            "--allowed-schemas=pso_data_validator",
+        ]
+    )
+    tables = json.loads(find_tables.find_tables_using_string_matching(args))
+    found = {
+        (_["schema_name"], _["table_name"], _["target_schema_name"])
+        for _ in tables
+        if _["table_name"] == _["target_table_name"]
+    }
+    assert ("pso_data_validator", "dvt_core_types", "pso_data_validator") in found
+    assert ("pso_data_validator", "array_table", "pso_data_validator") in found
+    assert not any(_["table_name"] == "dvt_core_types_vw" for _ in tables)
