@@ -44,9 +44,16 @@
 
 ## Spanner
 
-- Only GoogleSQL dialect databases are supported. Connecting to a PostgreSQL dialect database fails with an error. See [issue-1877](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1877) for details.
 - Spanner does not support the `ROW_NUMBER()` window function. At the current time this prevents Spanner from being the source table in a `generate-table-partitions` command. A simple workaround is to flip the source and target connections. See [issue-1059](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1059) for details.
 - Spanner `TIMESTAMP` values have nanosecond precision but DVT compares them with microsecond precision, digits below a microsecond are ignored.
+
+### Spanner PostgreSQL dialect
+
+- Spanner PostgreSQL has no SQL function to convert binary values to or from hex. Binary (`bytea`) primary keys and binary columns in `--hash` or `--concat` are not supported. Binary columns can be compared with `--comparison-fields`.
+- `NUMERIC` values that are `NaN`, or need more than 76 digits, cannot be represented and fail with an error naming the column.
+- `NUMERIC` columns have no precision or scale, so schema validation against a `decimal(p,s)` column needs an `--allow-list` entry, for example `--allow-list=decimal:decimal(38,9)`.
+- Random row sampling (`--use-random-row`) on a composite primary key fails above 50 rows. Spanner PostgreSQL rejects more than 50 key tuples in one IN list, and more than 1000 functions in one query.
+- Custom queries are wrapped in a subquery, and Spanner PostgreSQL rejects `WITH` and `VALUES` inside a subquery. Custom queries using a `WITH` clause or `VALUES` list are not supported.
 
 ## SQL Server
 

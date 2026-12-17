@@ -156,7 +156,9 @@ BigQuery is a [Client based API](https://docs.cloud.google.com/docs/quotas/quota
 
 ## Google Spanner
 
-Only GoogleSQL dialect databases are supported, PostgreSQL dialect databases are not supported.
+GoogleSQL and PostgreSQL dialect databases are both supported. DVT detects the dialect when it connects, the connection details are the same for both.
+
+In a PostgreSQL dialect database the schema part of a table name is a PostgreSQL schema, for example `-tbls=my_schema.my_table`, and table names are case sensitive. In a GoogleSQL dialect database the schema part is ignored.
 
 ```
 data-validation connections add
