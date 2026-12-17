@@ -221,6 +221,26 @@ QUERY_PARTITION_FILTER = [
 ]
 
 
+@pytest.mark.parametrize(
+    "rows_per_partition,expected_partition_sizes",
+    [(10, [10, 10, 10, 2]), (8, [8, 8, 8, 8]), (32, [32])],
+)
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_generate_partitions_rows_per_partition(
+    rows_per_partition, expected_partition_sizes
+):
+    partition_table_test(
+        pk="course_id,quarter_id,approved",
+        partition_num=None,
+        rows_per_partition=rows_per_partition,
+        expected_partition_count=len(expected_partition_sizes),
+        expected_partition_sizes=expected_partition_sizes,
+    )
+
+
 @mock.patch(
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
