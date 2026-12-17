@@ -71,12 +71,12 @@ class Backend(BaseSQLBackend):
 
     def close(self):
         """Close the connection."""
-        self.con.close()
+        self.client.close()
 
     def __del__(self):
-        if getattr(self, "con", None) is not None:
+        if getattr(self, "client", None) is not None:
             try:
-                self.con.close()
+                self.client.close()
             except Exception:
                 pass
 
