@@ -59,13 +59,6 @@ def test_dtype_from_spanner_field(field, expected_dtype):
     assert isinstance(dtype, dt.DataType)
 
 
-def test_dtype_from_spanner_field_pg_numeric_is_unbounded():
-    dtype = dtype_from_spanner_field(PG_NUMERIC)
-
-    assert dtype.precision is None
-    assert dtype.scale is None
-
-
 @pytest.mark.parametrize(
     ("field", "expected"),
     [

@@ -21,11 +21,10 @@ leak into Spanner PostgreSQL compilation.
 """
 
 import datetime
-import string
 
 import ibis.expr.datatypes as dt
 import ibis.expr.operations as ops
-from ibis.backends.base.sql.alchemy import fixed_arity, unary
+from ibis.backends.base.sql.alchemy import fixed_arity
 from ibis.backends.base.sql.alchemy.registry import (
     _cast as sa_fixed_cast,
     _table_column as sa_table_column,
@@ -234,9 +233,7 @@ def _literal(t, op):
     value = op.value
     if value is None:
         return sa.null()
-    if (op.dtype.is_timestamp() or isinstance(value, datetime.datetime)) and isinstance(
-        value, datetime.datetime
-    ):
+    if isinstance(value, datetime.datetime):
         if value.tzinfo is None:
             value = value.replace(tzinfo=datetime.timezone.utc)
         else:
@@ -263,6 +260,5 @@ operation_registry.update(
         ops.Literal: _literal,
         ops.TableColumn: sa_table_column,
         ops.RandomScalar: fixed_arity(sa.func.gen_random_uuid, 0),
-        ops.RStrip: unary(lambda arg: sa.func.rtrim(arg, string.whitespace)),
     }
 )

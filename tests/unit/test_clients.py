@@ -24,6 +24,7 @@ from ibis.backends.pandas import BasePandasBackend as PandasBackend
 
 from data_validation import clients, consts, exceptions
 from third_party.ibis.ibis_bigquery import DVT_PING_TIMEOUT_SECONDS
+from third_party.ibis.ibis_spanner_postgres import SpannerPostgresBackend
 
 try:
     import ibm_db_sa
@@ -248,8 +249,13 @@ def test_get_ibis_table_schema_ignores_spanner_schema():
 
 
 def test_spanner_postgres_not_sqlalchemy_backend():
-    client = RecordingSpannerPostgresClient()
+    """SpannerPostgresBackend subclasses BaseAlchemyBackend but has no Engine.
 
+    If DVT treated it as a SQLAlchemy backend it would call methods on con, which is None.
+    """
+    client = SpannerPostgresBackend()
+
+    assert client.con is None
     assert clients.is_sqlalchemy_backend(client) is False
 
 

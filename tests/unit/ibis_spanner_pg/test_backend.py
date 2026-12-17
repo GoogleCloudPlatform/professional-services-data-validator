@@ -43,7 +43,6 @@ from third_party.ibis.ibis_spanner_postgres import (
     SPANNER_PG_LIST_TABLES_QUERY,
     SPANNER_PG_NOT_NULL_COLUMNS_QUERY,
     SPANNER_PG_PRIMARY_KEY_COLUMNS_QUERY,
-    SPANNER_PG_TABLE_EXISTS_QUERY,
     SpannerPostgresBackend,
     _hashbytes_columns,
 )
@@ -208,24 +207,12 @@ def test_list_tables_uses_pg_schema_parameter(
     assert "VIEW" not in SPANNER_PG_LIST_BASE_TABLES_QUERY
 
 
-def test_exists_table_is_case_sensitive():
-    seen = []
+def test_table_rejects_database():
+    """A connection is scoped to one Spanner database, tables are qualified by schema."""
+    backend, _, _ = _connected_backend()
 
-    def handler(sql, params, ptypes, snap):
-        seen.append((sql, params, ptypes))
-        return iter([["MyTable"]] if params["p2"] == "MyTable" else [])
-
-    backend, _, _ = _connected_backend(handler)
-
-    assert backend.exists_table("MyTable", schema="pso_data_validator") is True
-    assert backend.exists_table("mytable", schema="pso_data_validator") is False
-    assert backend.exists_table("dvt_core_types") is False
-    assert seen[0] == (
-        SPANNER_PG_TABLE_EXISTS_QUERY,
-        {"p1": "pso_data_validator", "p2": "MyTable"},
-        {"p1": param_types.STRING, "p2": param_types.STRING},
-    )
-    assert seen[2][1] == {"p1": "public", "p2": "dvt_core_types"}
+    with pytest.raises(ValueError, match="qualified by schema, not database"):
+        backend.table("dvt_core_types", database="other", schema="public")
 
 
 def test_get_schema_returns_pg_types_and_nullability():

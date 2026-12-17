@@ -34,7 +34,7 @@ import pyarrow as pa
 from google.cloud.spanner_v1.types import Type, TypeCode
 
 from third_party.ibis.ibis_cloud_spanner.datatypes import is_pg_numeric
-from third_party.ibis.ibis_pyarrow.execution import _unify_record_batches
+from third_party.ibis.ibis_pyarrow.execution import unify_record_batches
 
 # TIMESTAMP is microseconds: Arrow nanosecond timestamps cannot hold Spanner's full
 # range (years 0001 to 9999), sub-microsecond digits are dropped.
@@ -190,7 +190,7 @@ def _unify_pg_numeric_batches(
                 " which cannot be represented as an Arrow decimal"
             )
 
-    schema, batches = _unify_record_batches(batches)
+    schema, batches = unify_record_batches(batches)
 
     no_values = [
         i for i in pg_numeric_columns if _decimal_type(schema.field(i).type) is None

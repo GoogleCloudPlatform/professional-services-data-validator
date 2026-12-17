@@ -26,6 +26,7 @@ import ibis.expr.operations as ops
 import ibis.expr.schema as sch
 import ibis.expr.types as ir
 from ibis.backends.base.sql.alchemy import BaseAlchemyBackend
+import pyarrow as pa
 from ibis.backends.postgres.datatypes import PostgresType
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import dialect as pg_dialect
@@ -58,10 +59,6 @@ SPANNER_PG_LIST_BASE_TABLES_QUERY = (
     " WHERE table_schema = $1"
     " AND table_type = 'BASE TABLE' AND spanner_state = 'COMMITTED'"
     " ORDER BY table_name"
-)
-SPANNER_PG_TABLE_EXISTS_QUERY = (
-    "SELECT table_name FROM information_schema.tables"
-    " WHERE table_schema = $1 AND table_name = $2"
 )
 SPANNER_PG_NOT_NULL_COLUMNS_QUERY = (
     "SELECT column_name FROM information_schema.columns"
@@ -177,21 +174,6 @@ class SpannerPostgresBackend(BaseAlchemyBackend):
     def current_database(self):
         return self.database_name
 
-    @property
-    def _current_schema(self) -> str:
-        return DEFAULT_SCHEMA
-
-    def _quote(self, name: str) -> str:
-        preparer = self.dialect.identifier_preparer
-        if self.compiler.translator_class._quote_table_names:
-            return preparer.quote_identifier(name)
-        return preparer.quote(name)
-
-    def _compile_type(self, dtype) -> str:
-        return sa.types.to_instance(
-            self.compiler.translator_class.get_sqla_type(dtype)
-        ).compile(dialect=self.dialect)
-
     def _register_udfs(self, expr: ir.Expr) -> None:
         """No-op: compile-only backend has no SQLAlchemy Engine (con is None)."""
 
@@ -234,32 +216,10 @@ class SpannerPostgresBackend(BaseAlchemyBackend):
             SPANNER_PG_LIST_BASE_TABLES_QUERY, like=like, database=database
         )
 
-    def exists_table(
-        self,
-        name: str,
-        database: Optional[str] = None,
-        schema: Optional[str] = None,
-    ) -> bool:
-        """Return True if a table or view exists case-sensitively in the schema."""
-        schema_name = schema or database or DEFAULT_SCHEMA
-        with self.database_name.snapshot() as snapshot:
-            rows = list(
-                snapshot.execute_sql(
-                    SPANNER_PG_TABLE_EXISTS_QUERY,
-                    params={"p1": schema_name, "p2": name},
-                    param_types={
-                        "p1": param_types.STRING,
-                        "p2": param_types.STRING,
-                    },
-                )
-            )
-        return bool(rows)
-
     def get_schema(
         self,
         table_name: str,
         schema: Optional[str] = None,
-        database: Optional[str] = None,
     ) -> sch.Schema:
         """Return the Ibis schema for a table or view (case-sensitive)."""
         schema_name = schema or DEFAULT_SCHEMA
@@ -309,10 +269,20 @@ class SpannerPostgresBackend(BaseAlchemyBackend):
     def table(
         self, name: str, database: Optional[str] = None, schema: Optional[str] = None
     ):
+        """Return a table expression, `schema` is the PostgreSQL schema.
+
+        Raises:
+            ValueError: If `database` is passed, a connection is scoped to one Spanner
+                database.
+        """
+        if database is not None:
+            raise ValueError(
+                "Spanner PostgreSQL tables are qualified by schema, not database"
+            )
         schema_name = schema or DEFAULT_SCHEMA
         ibis_schema = self.get_schema(name, schema=schema_name)
         self._schemas[(schema_name, name)] = ibis_schema
-        ns = ops.Namespace(schema=schema_name, database=database)
+        ns = ops.Namespace(schema=schema_name)
         return ops.DatabaseTable(
             name=name, schema=ibis_schema, source=self, namespace=ns
         ).to_expr()
@@ -396,9 +366,10 @@ class SpannerPostgresBackend(BaseAlchemyBackend):
     ):
         kwargs.pop("timecontext", None)
         result = self.to_pyarrow(expr, params=params, limit=limit, **kwargs)
-        if hasattr(result, "to_pandas"):
-            return result.to_pandas()
-        return result.as_py()
+        # A pa.Table for a table expression, pa.ChunkedArray for a column.
+        if isinstance(result, pa.Scalar):
+            return result.as_py()
+        return result.to_pandas()
 
     def raw_sql(self, query: str, results: bool = False, params=None):
         with self.database_name.snapshot() as snapshot:
