@@ -780,6 +780,7 @@ def large_decimal_partition_test(
             [boundary] = config_manager.filters
             expected_bounds = expected_ids[max(1, index) : index + 2]
             for side in ("source", "target"):
+                assert not re.search(r"\de[+-]?\d", boundary[side], re.I)
                 actual_bounds = [
                     Decimal(literal)
                     for literal in re.findall(
@@ -802,18 +803,6 @@ def large_decimal_partition_test(
             assert Decimal(key) == expected_ids[index]
         finally:
             config_manager.close_client_connections()
-
-
-def derived_decimal_partition_test(config_path: pathlib.Path):
-    """Use adjacent large keys from dvt_core_types where no Decimal-key fixture exists."""
-    large_decimal_partition_test(
-        config_path,
-        source_query=(
-            "SELECT CAST(col_dec_38 + id AS DECIMAL(30, 0)) AS id, id AS col_data "
-            "FROM pso_data_validator.dvt_core_types"
-        ),
-        expected_ids=[Decimal(f"123456789012345678901234{i}") for i in (6, 7, 8)],
-    )
 
 
 def custom_query_validation_test(

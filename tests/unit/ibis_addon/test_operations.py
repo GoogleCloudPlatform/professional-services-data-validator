@@ -321,13 +321,19 @@ def test_teradata_decimal_literal_compiles():
     assert "12.340" not in sql
 
 
-@pytest.mark.parametrize("backend_name", ["mysql", "redshift", "snowflake"])
+@pytest.mark.parametrize(
+    "backend_name", ["mysql", "redshift", "snowflake", "postgresql", "oracle"]
+)
 @pytest.mark.parametrize(
     "text, expected",
     [
         ("1234567890123456789012345678900", "1234567890123456789012345678900"),
         ("0.000000001", "0.000000001"),
         ("12345678901234567890.1200", "12345678901234567890.12"),
+        (
+            "123456789012345678901234567890.123456789",
+            "123456789012345678901234567890.123456789",
+        ),
     ],
 )
 def test_decimal_partition_comparison_compiles_with_fixed_point_literals(
@@ -343,6 +349,18 @@ def test_decimal_partition_comparison_compiles_with_fixed_point_literals(
 
         compiler = RedshiftCompiler
         dialect = sa.dialects.postgresql.dialect()
+    elif backend_name == "postgresql":
+        from ibis.backends.postgres import Backend as PostgresBackend
+
+        compiler = PostgresBackend.compiler
+        dialect = sa.dialects.postgresql.dialect()
+    elif backend_name == "oracle":
+        if operations.OracleExprTranslator is None:
+            pytest.skip("Oracle compiler unavailable")
+        from third_party.ibis.ibis_oracle.compiler import OracleCompiler
+
+        compiler = OracleCompiler
+        dialect = sa.dialects.oracle.dialect()
     else:
         from importlib.metadata import PackageNotFoundError
 
@@ -355,11 +373,25 @@ def test_decimal_partition_comparison_compiles_with_fixed_point_literals(
         dialect = snowflake_dialect()
 
     value = decimal.Decimal(text)
-    scale = max(0, -value.as_tuple().exponent)
-    table = ibis.table({"id": dt.Decimal(38, scale)}, name="dvt_large_decimals")
-    expr = table.filter(table.id >= ibis.literal(value))
+    tup = value.as_tuple()
+    scale = max(0, -tup.exponent)
+    precision = max(len(tup.digits), scale, 1)
+    table = ibis.table(
+        {"id": dt.Decimal(max(precision, 38), scale)}, name="dvt_large_decimals"
+    )
+    # Also verify exact precision when passed with explicit Decimal type (as to_key_literal does).
+    expr = table.filter(
+        table.id >= ibis.literal(value, type=dt.Decimal(precision, scale))
+    )
     where = _compile_alchemy_where(compiler, table, expr, dialect=dialect)
     assert where.endswith(f" >= {expected}")
+    # Also verify untyped Decimal literal (up to 38 digits) formats as fixed-point SQL.
+    if len(tup.digits) <= 38:
+        expr_untyped = table.filter(table.id >= ibis.literal(value))
+        where_untyped = _compile_alchemy_where(
+            compiler, table, expr_untyped, dialect=dialect
+        )
+        assert where_untyped.endswith(f" >= {expected}")
 
 
 def test_bigquery_decimal_literal_trims_trailing_zeros():

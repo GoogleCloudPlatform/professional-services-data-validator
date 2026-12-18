@@ -14,9 +14,11 @@
 
 import os
 import ibis
+import ibis.expr.datatypes as dt
 import logging
 import re
 import datetime
+import decimal
 from typing import List, Dict, TYPE_CHECKING
 
 from data_validation import cli_tools, consts, exceptions, util
@@ -24,6 +26,7 @@ from data_validation.config_manager import ConfigManager
 from data_validation.query_builder.partition_row_builder import PartitionRowBuilder
 from data_validation.validation_builder import ValidationBuilder
 from data_validation.validation_builder import list_to_sublists
+from third_party.ibis.ibis_addon.literals import format_decimal_literal
 
 if TYPE_CHECKING:
     from argparse import Namespace
@@ -264,12 +267,11 @@ class PartitionBuilder:
             )
             first_keys_table = rownum_table[cond].order_by(source_pks)
 
-            # Fetch native key values with Arrow. Pandas can coerce exact Decimals
-            # to floats, making distinct keys share the same partition boundary.
-            first_elements = [
-                tuple(row[key] for key in source_pks)
-                for row in first_keys_table.to_pyarrow().to_pylist()
-            ]
+            # Up until this point, we have built the table expression, have not executed the query yet.
+            # Fetch with PyArrow to preserve exact Python types (e.g. large Decimal and integer keys).
+            first_keys_arrow = config_manager.source_client.to_pyarrow(first_keys_table)
+            key_columns = [first_keys_arrow[key].to_pylist() for key in source_pks]
+            first_elements = list(zip(*key_columns))
             # The objective is to generate the SQL expression string that is saved in the yaml file as a
             # filters property. This SQL expression is used as a filter during validation to ensure
             # that the yaml file is only validating the specific partition. This string is backend specific as
@@ -285,44 +287,48 @@ class PartitionBuilder:
             source_where_list = []
             target_where_list = []
 
-            # Given a list of primary keys and corresponding values, the following lambda function builds the filter expression
-            # to find all rows before the row containing the values in the sort order. The next function geq_value, finds all
-            # rows after the row containing the values in the sort order, including the row specified by values.
+            def to_key_literal(key_column, raw_value):
+                # Due to issue 1474, the type can be datetime.datetime or datetime.date
+                if (
+                    key_column.type().is_date()
+                    and isinstance(raw_value, datetime.datetime)
+                    and self._definitely_no_time_part(raw_value)
+                ):
+                    return ibis.literal(raw_value.date())
+                # Preserve exact precision and avoid scientific notation or trailing zeros.
+                # Untyped ibis.literal(Decimal) in Ibis 7.1 rounds >38 digits and emits E+.
+                if isinstance(raw_value, decimal.Decimal) and raw_value.is_finite():
+                    value = decimal.Decimal(format_decimal_literal(raw_value))
+                    tup = value.as_tuple()
+                    scale = max(-tup.exponent, 0)
+                    int_digits = max(len(tup.digits) + max(tup.exponent, 0) - scale, 0)
+                    precision = max(int_digits + scale, 1)
+                    return ibis.literal(value, type=dt.Decimal(precision, scale))
+                return ibis.literal(raw_value)
+
+            # Given a list of primary keys and corresponding values, the following functions build the filter
+            # expression to find all rows before (less_than_value) or at/after (geq_value) the row
+            # containing the values in the sort order.
 
             def less_than_value(table, keys, values):
                 key_column = table.__getattr__(keys[0])
-                # Due to issue 1474, the type can be datetime.datetime or datetime.date
-                value = (
-                    values[0].date()
-                    if key_column.type().is_date()
-                    and isinstance(values[0], datetime.datetime)
-                    and self._definitely_no_time_part(values[0])
-                    else values[0]
-                )
+                key_literal = to_key_literal(key_column, values[0])
                 if len(keys) == 1:
-                    return key_column < ibis.literal(value)
+                    return key_column < key_literal
                 else:
-                    return (key_column < ibis.literal(value)) | (
-                        (key_column == ibis.literal(value))
+                    return (key_column < key_literal) | (
+                        (key_column == key_literal)
                         & less_than_value(table, keys[1:], values[1:])
                     )
 
             def geq_value(table, keys, values):
                 key_column = table.__getattr__(keys[0])
-                # Due to issue 1474, the type can be datetime.datetime or datetime.date
-                value = (
-                    values[0].date()
-                    if key_column.type().is_date()
-                    and isinstance(values[0], datetime.datetime)
-                    and self._definitely_no_time_part(values[0])
-                    else values[0]
-                )
-
+                key_literal = to_key_literal(key_column, values[0])
                 if len(keys) == 1:
-                    return key_column >= ibis.literal(value)
+                    return key_column >= key_literal
                 else:
-                    return (key_column > ibis.literal(value)) | (
-                        (key_column == ibis.literal(value))
+                    return (key_column > key_literal) | (
+                        (key_column == key_literal)
                         & geq_value(table, keys[1:], values[1:])
                     )
 

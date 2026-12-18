@@ -53,7 +53,6 @@ extras_require = {
     "develop": [
         "black==26.10.1",
         "flake8",
-        "freezegun",
         "pyfakefs",
         "pytest",
         "pytest-cov",

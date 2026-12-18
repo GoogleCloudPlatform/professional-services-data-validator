@@ -25,6 +25,7 @@ from tests.system.data_sources.common_functions import (
     binary_key_assertions,
     find_tables_test,
     id_type_test_assertions,
+    large_decimal_partition_test,
     null_not_null_assertions,
     row_validation_many_columns_test,
     row_validation_test,
@@ -152,6 +153,33 @@ def test_generate_partitions(tmp_path: pathlib.Path):
         EXPECTED_PARTITION_FILTER,
         tmp_path,
     )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_generate_partitions_large_decimal_pk(tmp_path: pathlib.Path):
+    """Test generate partitions on Hive with a large decimal primary key."""
+    expected_filter = [
+        [
+            "`id` < 323456789012345678901234567890",
+            "`id` >= 323456789012345678901234567890",
+        ],
+        [
+            "`id` < 323456789012345678901234567890",
+            "`id` >= 323456789012345678901234567890",
+        ],
+    ]
+    partition_table_test(
+        expected_filter,
+        pk="id",
+        tables="pso_data_validator.dvt_large_decimals",
+        filters=None,
+        partition_num=2,
+        parts_per_file=2,
+    )
+    large_decimal_partition_test(tmp_path)
 
 
 @mock.patch(

@@ -14,6 +14,7 @@
 
 import logging
 import os
+from decimal import Decimal
 from unittest import mock
 from decimal import Decimal
 
@@ -44,6 +45,7 @@ from tests.system.data_sources.common_functions import (
     id_column_row_validation_test,
     id_column_query_row_validation_test,
     id_type_test_assertions,
+    large_decimal_partition_test,
     null_not_null_assertions,
     partition_table_test,
     partition_query_test,
@@ -578,6 +580,49 @@ def test_generate_partitions(cloud_sql, tmp_path: pathlib.Path):
         EXPECTED_PARTITION_FILTER,
         tmp_path,
     )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+@pytest.mark.parametrize("fractional", [False, True], ids=["fixture", "adjacent"])
+def test_generate_partitions_large_decimal_pk(
+    cloud_sql, tmp_path: pathlib.Path, fractional: bool
+):
+    """Test generate partitions on PostgreSQL with a large decimal primary key."""
+    if fractional:
+        large_decimal_partition_test(
+            tmp_path,
+            source_query=(
+                "SELECT CAST(12345678901234567890.123456780 + "
+                "CAST(RIGHT(col_data, 1) AS INTEGER) * 0.000000001 AS NUMERIC(38, 9)) AS id, "
+                "col_data FROM pso_data_validator.dvt_large_decimals"
+            ),
+            expected_ids=[
+                Decimal(f"12345678901234567890.12345678{i}") for i in range(1, 6)
+            ],
+        )
+    else:
+        expected_filter = [
+            [
+                "id < 323456789012345678901234567890",
+                "id >= 323456789012345678901234567890",
+            ],
+            [
+                "id < 323456789012345678901234567890",
+                "id >= 323456789012345678901234567890",
+            ],
+        ]
+        partition_table_test(
+            expected_filter,
+            pk="id",
+            tables="pso_data_validator.dvt_large_decimals",
+            filters=None,
+            partition_num=2,
+            parts_per_file=2,
+        )
+        large_decimal_partition_test(tmp_path)
 
 
 def test_schema_validation(cloud_sql):
