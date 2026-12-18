@@ -15,8 +15,6 @@
 import os
 from unittest import mock
 
-from decimal import Decimal
-
 import pytest
 import pathlib
 
@@ -26,6 +24,7 @@ from tests.system.data_sources.deploy_cloudsql.cloudsql_resource_manager import 
 from data_validation import cli_tools, data_validation, consts, exceptions
 from tests.system.data_sources.common_functions import (
     DVT_CORE_TYPES_COLUMNS,
+    DVT_LARGE_DECIMAL_IDS,
     DVT_TRICKY_DATES_COLUMNS,
     binary_key_assertions,
     connections_add_test,
@@ -299,9 +298,7 @@ def test_generate_partitions_large_decimal_pk(cloud_sql):
         tables="pso_data_validator.dvt_large_decimals",
         filters=None,
         comparison="--comparison-fields=col_data",
-        expected_ids=[
-            Decimal(f"{i}23456789012345678901234567890") for i in range(1, 6)
-        ],
+        expected_ids=DVT_LARGE_DECIMAL_IDS,
     )
 
 
@@ -1184,6 +1181,7 @@ def test_generate_partitions_datetime_pk():
         tables="pso_data_validator.dvt_datetime_id",
         filters="other_data IS NOT NULL",
         partition_num=2,
+        expected_partition_sizes=[2, 3],
     )
 
 

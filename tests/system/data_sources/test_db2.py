@@ -16,12 +16,12 @@ import os
 from unittest import mock
 
 import ibis
-from decimal import Decimal
 
 import pytest
 
 from data_validation import cli_tools, clients, consts
 from tests.system.data_sources.common_functions import (
+    DVT_LARGE_DECIMAL_IDS,
     partition_table_test,
     DVT_CORE_TYPES_COLUMNS,
     DVT_TRICKY_DATES_COLUMNS,
@@ -821,7 +821,5 @@ def test_generate_partitions_large_decimal_keys():
         pk="id",
         filters=None,
         comparison="--comparison-fields=col_data",
-        expected_ids=[
-            Decimal(f"{i}23456789012345678901234567890") for i in range(1, 6)
-        ],
+        expected_ids=DVT_LARGE_DECIMAL_IDS,
     )

@@ -16,7 +16,12 @@ import datetime
 import decimal
 from unittest import mock
 
+import ibis
 import pytest
+from ibis.expr import operations as ops
+
+from data_validation.query_builder.partition_row_builder import PartitionRowBuilder
+from data_validation.query_builder.query_builder import QueryBuilder
 
 DVT_CORE_TYPES_CURS = [
     ["id", int, None, 8, None, None, False],
@@ -191,12 +196,6 @@ def test_raw_column_metadata_quotes_identifiers(
 def test_partition_count_uses_arrow_scalar(
     module_under_test, monkeypatch, count, use_access_lock
 ):
-    import ibis
-    from ibis.expr import operations as ops
-
-    from data_validation.query_builder.partition_row_builder import PartitionRowBuilder
-    from data_validation.query_builder.query_builder import QueryBuilder
-
     backend = module_under_test.Backend()
     backend.use_no_lock_tables = use_access_lock
     table = ops.DatabaseTable(
@@ -226,14 +225,11 @@ def test_partition_count_uses_arrow_scalar(
 
 @pytest.mark.skipif(not get_module_under_test(), reason="No Teradata driver")
 def test_inherited_execute_preserves_decimal_and_reuses_cursor(module_under_test):
-    import ibis
-    from decimal import Decimal
-
     backend = module_under_test.Backend()
     backend.con = mock.Mock()
     backend.use_no_lock_tables = True
     table = ibis.table({"id": "decimal(31, 0)"}, name="items")
-    key = Decimal("1234567890123456789012345678901")
+    key = decimal.Decimal("1234567890123456789012345678901")
     cursor = backend.con.execute.return_value
     cursor.fetchall.side_effect = [RuntimeError("fetch failed"), [(key,)], []]
 

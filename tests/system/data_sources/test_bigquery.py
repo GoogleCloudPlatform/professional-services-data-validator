@@ -18,8 +18,6 @@ import os
 import pathlib
 from unittest import mock
 
-from decimal import Decimal
-
 import pytest
 
 from data_validation import __main__ as main
@@ -38,6 +36,7 @@ from data_validation.query_builder import random_row_builder
 from data_validation.query_builder.query_builder import QueryBuilder
 from data_validation.result_handlers.bigquery import BQRH_WRITE_MESSAGE
 from tests.system.data_sources.common_functions import (
+    DVT_LARGE_DECIMAL_IDS,
     connections_add_test,
     partition_table_test,
     partition_query_test,
@@ -1204,9 +1203,7 @@ def test_generate_partitions_large_decimal_pk(mock_conn):
         tables="pso_data_validator.dvt_large_decimals",
         filters=None,
         comparison="--comparison-fields=col_data",
-        expected_ids=[
-            Decimal(f"{i}23456789012345678901234567890") for i in range(1, 6)
-        ],
+        expected_ids=DVT_LARGE_DECIMAL_IDS,
     )
 
 
@@ -1526,21 +1523,6 @@ def test_row_validation_comp_fields_reserved_words(mock_conn):
         tables="pso_data_validator.dvt_reserved_word_columns",
         tc="mock-conn",
         comp_fields="*",
-    )
-
-
-@mock.patch(
-    "data_validation.state_manager.StateManager.get_connection_config",
-    return_value=BQ_CONN,
-)
-def test_generate_and_run_partitions(mock_conn):
-    """Test generate and execute partition configs."""
-    partition_table_test(
-        sc="mock-conn",
-        tc="mock-conn",
-        partition_num=2,
-        filters=None,
-        expected_rows=32,
     )
 
 

@@ -1025,6 +1025,7 @@ def test_generate_and_run_partitions():
         tc="mock-conn",
         partition_num=2,
         filters=None,
+        expected_rows=32,
     )
 
 

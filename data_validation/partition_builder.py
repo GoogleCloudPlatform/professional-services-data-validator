@@ -49,6 +49,7 @@ class PartitionBuilder:
 
     @staticmethod
     def _to_key_literal(key_column, raw_value):
+        """Build an Ibis boundary literal preserving Decimal precision and date/time semantics."""
         # Oracle DATE may have a time component (issue #1474).
         if (
             key_column.type().is_date()

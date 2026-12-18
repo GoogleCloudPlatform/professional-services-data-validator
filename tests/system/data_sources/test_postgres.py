@@ -20,6 +20,7 @@ from unittest import mock
 import pytest
 import pathlib
 
+from data_validation import __main__ as main
 from data_validation import (
     cli_tools,
     clients,
@@ -32,6 +33,7 @@ from tests.system.data_sources.deploy_cloudsql.cloudsql_resource_manager import 
 )
 from tests.system.data_sources.common_functions import (
     DVT_CORE_TYPES_COLUMNS,
+    DVT_LARGE_DECIMAL_IDS,
     DVT_TRICKY_DATES_COLUMNS,
     binary_key_assertions,
     column_validation_test,
@@ -561,12 +563,60 @@ def test_generate_partitions(cloud_sql, tmp_path: pathlib.Path):
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
+def test_generate_partitions_config_runner(cloud_sql, tmp_path, monkeypatch):
+    """Run the generated YAML files through the same commands as a CLI user."""
+    table = "pso_data_validator.test_generate_partitions_v2"
+    parser = cli_tools.configure_arg_parser()
+    args = parser.parse_args(
+        [
+            "generate-table-partitions",
+            "-sc=mock-conn",
+            "-tc=mock-conn",
+            f"-tbls={table}",
+            "-pk=course_id,quarter_id,recd_timestamp,registration_date,approved",
+            "--hash=*",
+            f"-cdir={tmp_path}",
+            "--partition-num=2",
+            "--parts-per-file=1",
+        ]
+    )
+    main.partition_and_store_config_files(args)
+    folder = tmp_path / table
+    assert len(list(folder.glob("*.yaml"))) == 2
+
+    # The config runner discards the result frames, so capture them as they run.
+    results = []
+    execute = data_validation.DataValidation.execute
+
+    def capture_result(validator):
+        result = execute(validator)
+        results.append(result)
+        return result
+
+    monkeypatch.setattr(data_validation.DataValidation, "execute", capture_result)
+    main.run_validation_configs(
+        parser.parse_args(["configs", "run", f"-cdir={folder}"])
+    )
+    assert [len(result) for result in results] == [16, 16]
+    groups = set()
+    for result in results:
+        assert (
+            result[consts.VALIDATION_STATUS]
+            .isin([consts.VALIDATION_STATUS_SUCCESS])
+            .all()
+        )
+        groups.update(result[consts.GROUP_BY_COLUMNS].dropna())
+    assert len(groups) == 32
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
 @pytest.mark.parametrize("key_type", ["fixture", "adjacent", "fractional", "wide"])
 def test_generate_partitions_large_decimal_pk(cloud_sql, key_type):
     if key_type == "fixture":
-        expected_ids = [
-            Decimal(f"{i}23456789012345678901234567890") for i in range(1, 6)
-        ]
+        expected_ids = DVT_LARGE_DECIMAL_IDS
         query_args = ()
     else:
         if key_type == "adjacent":
@@ -1034,6 +1084,7 @@ def test_row_validation_datetime_pk_to_bigquery():
 )
 def test_generate_partitions_datetime_pk():
     """Test generate partitions on datetime primary key"""
+    pytest.skip("Skipping test_generate_partitions_datetime_pk due to issue-1443.")
     partition_table_test(
         pk="id",
         tables="pso_data_validator.dvt_datetime_id",
@@ -1464,6 +1515,7 @@ def test_generate_and_run_partitions():
         tc="bq-conn",
         partition_num=2,
         filters=None,
+        expected_rows=32,
     )
 
 

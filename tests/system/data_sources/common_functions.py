@@ -610,7 +610,20 @@ def partition_table_test(
     query_args=(),
 ):
     """Execute each generated partition and check its row validation results."""
+    assert any(
+        value is not None
+        for value in (expected_rows, expected_partition_sizes, expected_ids)
+    ), "At least one partition coverage expectation is required"
+    if expected_ids is not None:
+        assert expected_ids, "Expected IDs must not be empty"
+    if expected_partition_sizes is not None:
+        assert expected_partition_sizes and all(
+            size > 0 for size in expected_partition_sizes
+        )
     if rows_per_partition is not None:
+        assert (
+            expected_partition_sizes is not None
+        ), "Expected partition sizes are required"
         partition_arg = f"--rows-per-partition={rows_per_partition}"
         partition_count = len(expected_partition_sizes)
     else:

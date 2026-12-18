@@ -13,15 +13,13 @@
 # limitations under the License.
 
 import argparse
-import os
-import shutil
-import pytest
 import json
-import random
 import math
+import os
+import random
+import shutil
 from datetime import date, datetime, timedelta
-import decimal
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from types import SimpleNamespace
 from unittest import mock
 
@@ -29,18 +27,21 @@ import ibis
 import ibis.expr.datatypes as dt
 import pandas
 import pyarrow as pa
-import yaml
+import pytest
 import sqlalchemy as sa
+import yaml
+from ibis.expr import operations as ops
 from sqlalchemy.dialects import oracle
 
-from data_validation import cli_tools, consts, exceptions
+from data_validation import cli_tools, consts, exceptions, partition_builder
 from data_validation.config_manager import ConfigManager
 from data_validation.partition_builder import PartitionBuilder
 from data_validation.query_builder.partition_row_builder import PartitionRowBuilder
-from ibis.expr import operations as ops
+from data_validation.query_builder.query_builder import FilterField, QueryBuilder
+from tests.system.data_sources import common_functions
+from third_party.ibis.ibis_addon import operations
 from third_party.ibis.ibis_bigquery import Backend as BigQueryBackend
 from third_party.ibis.ibis_pyarrow.execution import _align_table_preserving_precision
-from data_validation.query_builder.query_builder import FilterField, QueryBuilder
 
 SOURCE_TABLE_FILE_PATH = "source_table_data.json"
 TARGET_TABLE_FILE_PATH = "target_table_data.json"
@@ -518,9 +519,7 @@ YAML_CONFIGS_LIST = [
 
 @pytest.fixture
 def module_under_test():
-    import data_validation.partition_builder
-
-    return data_validation.partition_builder
+    return partition_builder
 
 
 def teardown_module(module):
@@ -914,9 +913,6 @@ def test_rows_per_partition_generated_sql_filters(module_under_test):
 
 @pytest.mark.parametrize("bad_side", [None, "source", "target", "both"])
 def test_system_partition_helper_checks_coverage(tmp_path, bad_side):
-    from tests.system.data_sources import common_functions
-    from third_party.ibis.ibis_addon import operations
-
     database = tmp_path / "partitions.sqlite"
     client = ibis.sqlite.connect(database)
     client.create_table(
@@ -975,9 +971,20 @@ def test_system_partition_helper_checks_coverage(tmp_path, bad_side):
             common_functions.partition_table_test(**kwargs)
 
 
-def test_partition_helper_rejects_null_key_component():
-    from tests.system.data_sources import common_functions
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({}, "coverage expectation"),
+        ({"expected_ids": []}, "Expected IDs"),
+        ({"rows_per_partition": 10, "expected_rows": 32}, "Expected partition sizes"),
+    ],
+)
+def test_partition_helper_requires_coverage(kwargs, message):
+    with pytest.raises(AssertionError, match=message):
+        common_functions.partition_table_test(**kwargs)
 
+
+def test_partition_helper_rejects_null_key_component():
     manager = _generate_config_manager()
     result = pandas.DataFrame(
         {
@@ -1337,9 +1344,9 @@ def test_get_partition_key_filters_large_decimals_pyarrow(
         {
             "id": pa.array(
                 [
-                    decimal.Decimal("123456789012345678901234567890.000000000"),
-                    decimal.Decimal("323456789012345678901234567890.123456789"),
-                    decimal.Decimal("523456789012345678901234567890.000000000"),
+                    Decimal("123456789012345678901234567890.000000000"),
+                    Decimal("323456789012345678901234567890.123456789"),
+                    Decimal("523456789012345678901234567890.000000000"),
                 ],
                 type=pa.decimal256(39, 9),
             )
@@ -1609,7 +1616,7 @@ def test_mapped_composite_partitions_execute_in_configured_order(monkeypatch):
 )
 def test_partition_decimal_key_literal_is_exact(raw, fixed_point, precision, scale):
     key = ibis.table({"id": dt.Decimal(76, 38)}).id
-    with decimal.localcontext() as context:
+    with localcontext() as context:
         context.prec = 6
         literal = PartitionBuilder._to_key_literal(key, Decimal(raw))
 
@@ -1626,7 +1633,6 @@ def test_partition_filters_distinguish_adjacent_decimal_keys(monkeypatch):
         Decimal("1234567890123456789012345678902.123456789"),
     ]
     assert float(keys[-3]) == float(keys[-2])
-    import third_party.ibis.ibis_addon.operations  # noqa: F401
 
     source_client = BigQueryBackend()
     target_client = BigQueryBackend()

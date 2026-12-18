@@ -15,12 +15,11 @@
 import os
 from unittest import mock
 
-from decimal import Decimal
-
 import pytest
 
 from data_validation import cli_tools, consts
 from tests.system.data_sources.common_functions import (
+    DVT_LARGE_DECIMAL_IDS,
     partition_table_test,
     DVT_TRICKY_DATES_COLUMNS,
     binary_key_assertions,
@@ -775,7 +774,9 @@ def test_generate_and_run_partitions():
         # Add approved to make this key unique when issue-1618 is resolved.
         pk="course_id,quarter_id,recd_timestamp,registration_date",
         partition_num=2,
-        filters=None,
+        # Without approved in the key, select one row per key on each side.
+        filters="approved = TRUE:approved = 1",
+        expected_rows=16,
         comparison="--concat=*",
     )
 
@@ -841,7 +842,5 @@ def test_generate_partitions_large_decimal_keys():
         pk="id",
         filters=None,
         comparison="--comparison-fields=col_data",
-        expected_ids=[
-            Decimal(f"{i}23456789012345678901234567890") for i in range(1, 6)
-        ],
+        expected_ids=DVT_LARGE_DECIMAL_IDS,
     )
