@@ -22,12 +22,14 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Optional, Tuple
 import pathlib
 
+import pandas
 import pytest
 from unittest import mock
 
 from data_validation import __main__ as main
 from data_validation import (
     cli_tools,
+    clients,
     config_runner,
     consts,
     data_validation,
@@ -38,6 +40,7 @@ from data_validation import (
     validation_runner,
 )
 from data_validation.partition_builder import PartitionBuilder
+from data_validation.query_builder.query_builder import FilterField
 
 if TYPE_CHECKING:
     from argparse import Namespace
@@ -593,12 +596,15 @@ def fixed_char_varchar_test(
 
 
 def partition_table_test(
-    expected_filter: str,
+    expected_filter: Optional[list] = None,
     pk="course_id,quarter_id,recd_timestamp,registration_date,approved",
     tables="pso_data_validator.test_generate_partitions_v2",
     filters="quarter_id != 1111",
     partition_num=9,
     parts_per_file=5,
+    rows_per_partition: Optional[int] = None,
+    expected_partition_count: Optional[int] = None,
+    expected_partition_sizes: Optional[list] = None,
 ):
     """Test generate table partitions for a database. Usually only the partition_filter is different
     because of the differences in SQL between the databases. Some databases have different table names,
@@ -616,7 +622,12 @@ def partition_table_test(
         f"-pk={pk}",
         "-hash=*",
         "-cdir=/home/users/yaml",
-        f"-pn={partition_num}",
+        f"-pn={partition_num}" if partition_num is not None else None,
+        (
+            f"--rows-per-partition={rows_per_partition}"
+            if rows_per_partition is not None
+            else None
+        ),
         f"-ppf={parts_per_file}",
         f"-filters={filters}" if filters else None,
     ]
@@ -627,9 +638,56 @@ def partition_table_test(
     partition_filters = partition_builder._get_partition_key_filters()
 
     assert len(partition_filters) == 1  # only one pair of tables
-    # Number of partitions is as requested - assume table rows > partitions requested
-    assert len(partition_filters[0][0]) == partition_builder.args.partition_num
-    assert partition_filters[0] == expected_filter
+    partition_count = (
+        expected_partition_count
+        if expected_partition_count is not None
+        else partition_builder.args.partition_num
+    )
+    assert len(partition_filters[0][0]) == partition_count
+    assert len(partition_filters[0][1]) == partition_count
+    if expected_filter is not None:
+        assert partition_filters[0] == expected_filter
+    if expected_partition_sizes is not None:
+        config_manager = config_managers[0]
+        for client, schema, table_name, filters_for_side in (
+            (
+                config_manager.source_client,
+                config_manager.source_schema,
+                config_manager.source_table,
+                partition_filters[0][0],
+            ),
+            (
+                config_manager.target_client,
+                config_manager.target_schema,
+                config_manager.target_table,
+                partition_filters[0][1],
+            ),
+        ):
+            table = clients.get_ibis_table(client, schema, table_name)
+            if filters:
+                table = table.filter(FilterField.custom(filters).compile(table))
+
+            def count_rows(query):
+                count = query.count().force_cast("int64").execute()
+                if isinstance(count, pandas.DataFrame):
+                    count = count.iloc[0, 0]
+                return int(count)
+
+            sizes = []
+            for partition_filter in filters_for_side:
+                filtered = table.filter(
+                    FilterField.custom(partition_filter).compile(table)
+                )
+                sizes.append(count_rows(filtered))
+            assert sizes == expected_partition_sizes
+            union_filter = FilterField.or_(
+                [
+                    FilterField.custom(partition_filter)
+                    for partition_filter in filters_for_side
+                ]
+            )
+            covered_rows = count_rows(table.filter(union_filter.compile(table)))
+            assert covered_rows == sum(sizes) == count_rows(table)
 
 
 def partition_query_test(
