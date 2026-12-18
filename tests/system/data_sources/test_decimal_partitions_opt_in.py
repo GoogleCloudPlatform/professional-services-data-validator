@@ -17,7 +17,7 @@ from decimal import Decimal
 
 import pytest
 
-from tests.system.data_sources.common_functions import large_decimal_partition_test
+from tests.system.data_sources.common_functions import partition_table_test
 
 
 @pytest.mark.parametrize(
@@ -29,9 +29,7 @@ from tests.system.data_sources.common_functions import large_decimal_partition_t
         ),
     ],
 )
-def test_generate_partitions_large_decimal_keys(
-    tmp_path, connection_env, precision, from_clause
-):
+def test_generate_partitions_large_decimal_keys(connection_env, precision, from_clause):
     """Run against a saved DVT connection without requiring a seeded table."""
     connection = os.getenv(connection_env)
     if not connection:
@@ -47,10 +45,13 @@ def test_generate_partitions_large_decimal_keys(
         f"{row} AS col_data{from_clause}"
         for row, key in enumerate(keys, start=1)
     )
-    large_decimal_partition_test(
-        tmp_path,
+    partition_table_test(
         sc=connection,
         tc=connection,
-        source_query=query,
         expected_ids=keys,
+        tables="pso_data_validator.dvt_large_decimals",
+        pk="id",
+        filters=None,
+        comparison="--comparison-fields=col_data",
+        query_args=(f"-sq={query}", f"-tq={query}"),
     )

@@ -15,12 +15,13 @@
 import os
 from unittest import mock
 
+from decimal import Decimal
+
 import pytest
 import pathlib
 
 from data_validation import cli_tools, data_validation, consts
 from tests.system.data_sources.common_functions import (
-    large_decimal_partition_test,
     DVT_CORE_TYPES_COLUMNS,
     DVT_TRICKY_DATES_COLUMNS,
     binary_key_assertions,
@@ -28,7 +29,6 @@ from tests.system.data_sources.common_functions import (
     find_tables_test,
     id_column_row_validation_test,
     id_type_test_assertions,
-    large_decimal_partition_test,
     null_not_null_assertions,
     raw_query_test,
     row_validation_many_columns_test,
@@ -93,57 +93,7 @@ def mock_get_connection_config(*args):
         return BQ_CONN
 
 
-# Expected result from partitioning table on 3 keys
-EXPECTED_PARTITION_FILTER = [
-    [
-        '(quarter_id != 1111) AND ("COURSE_ID" < \'ALG001\' OR "COURSE_ID" = \'ALG001\' AND ("QUARTER_ID" < 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" < true))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'ALG001\' OR "COURSE_ID" = \'ALG001\' AND ("QUARTER_ID" > 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" >= true)))) AND ("COURSE_ID" < \'ALG002  t0.\' OR "COURSE_ID" = \'ALG002  t0.\' AND ("QUARTER_ID" < 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" < true))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'ALG002  t0.\' OR "COURSE_ID" = \'ALG002  t0.\' AND ("QUARTER_ID" > 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" >= true)))) AND ("COURSE_ID" < \'ALG003\' OR "COURSE_ID" = \'ALG003\' AND ("QUARTER_ID" < 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" < false))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'ALG003\' OR "COURSE_ID" = \'ALG003\' AND ("QUARTER_ID" > 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" >= false)))) AND ("COURSE_ID" < \'ALG004\' OR "COURSE_ID" = \'ALG004\' AND ("QUARTER_ID" < 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" < false))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'ALG004\' OR "COURSE_ID" = \'ALG004\' AND ("QUARTER_ID" > 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" >= false)))) AND ("COURSE_ID" < \'St. Edward\'\'s\' OR "COURSE_ID" = \'St. Edward\'\'s\' AND ("QUARTER_ID" < 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" < true))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'St. Edward\'\'s\' OR "COURSE_ID" = \'St. Edward\'\'s\' AND ("QUARTER_ID" > 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" >= true)))) AND ("COURSE_ID" < \'St. John\'\'s\' OR "COURSE_ID" = \'St. John\'\'s\' AND ("QUARTER_ID" < 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" < true))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'St. John\'\'s\' OR "COURSE_ID" = \'St. John\'\'s\' AND ("QUARTER_ID" > 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" >= true)))) AND ("COURSE_ID" < \'St. Jude\'\'s\' OR "COURSE_ID" = \'St. Jude\'\'s\' AND ("QUARTER_ID" < 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" < false))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'St. Jude\'\'s\' OR "COURSE_ID" = \'St. Jude\'\'s\' AND ("QUARTER_ID" > 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" >= false)))) AND ("COURSE_ID" < \'St. Paul\'\'s\' OR "COURSE_ID" = \'St. Paul\'\'s\' AND ("QUARTER_ID" < 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" < false))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'St. Paul\'\'s\' OR "COURSE_ID" = \'St. Paul\'\'s\' AND ("QUARTER_ID" > 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" >= false))))',
-    ],
-    [
-        '(quarter_id != 1111) AND ("COURSE_ID" < \'ALG001\' OR "COURSE_ID" = \'ALG001\' AND ("QUARTER_ID" < 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" < true))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'ALG001\' OR "COURSE_ID" = \'ALG001\' AND ("QUARTER_ID" > 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" >= true)))) AND ("COURSE_ID" < \'ALG002  t0.\' OR "COURSE_ID" = \'ALG002  t0.\' AND ("QUARTER_ID" < 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" < true))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'ALG002  t0.\' OR "COURSE_ID" = \'ALG002  t0.\' AND ("QUARTER_ID" > 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" >= true)))) AND ("COURSE_ID" < \'ALG003\' OR "COURSE_ID" = \'ALG003\' AND ("QUARTER_ID" < 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" < false))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'ALG003\' OR "COURSE_ID" = \'ALG003\' AND ("QUARTER_ID" > 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" >= false)))) AND ("COURSE_ID" < \'ALG004\' OR "COURSE_ID" = \'ALG004\' AND ("QUARTER_ID" < 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" < false))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'ALG004\' OR "COURSE_ID" = \'ALG004\' AND ("QUARTER_ID" > 5678 OR "QUARTER_ID" = 5678 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(2023, 8, 23) OR "REGISTRATION_DATE" = date_from_parts(2023, 8, 23) AND "APPROVED" >= false)))) AND ("COURSE_ID" < \'St. Edward\'\'s\' OR "COURSE_ID" = \'St. Edward\'\'s\' AND ("QUARTER_ID" < 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" < true))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'St. Edward\'\'s\' OR "COURSE_ID" = \'St. Edward\'\'s\' AND ("QUARTER_ID" > 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" >= true)))) AND ("COURSE_ID" < \'St. John\'\'s\' OR "COURSE_ID" = \'St. John\'\'s\' AND ("QUARTER_ID" < 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" < true))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'St. John\'\'s\' OR "COURSE_ID" = \'St. John\'\'s\' AND ("QUARTER_ID" > 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" >= true)))) AND ("COURSE_ID" < \'St. Jude\'\'s\' OR "COURSE_ID" = \'St. Jude\'\'s\' AND ("QUARTER_ID" < 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" < false))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'St. Jude\'\'s\' OR "COURSE_ID" = \'St. Jude\'\'s\' AND ("QUARTER_ID" > 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" >= false)))) AND ("COURSE_ID" < \'St. Paul\'\'s\' OR "COURSE_ID" = \'St. Paul\'\'s\' AND ("QUARTER_ID" < 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" < date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" < false))))',
-        '(quarter_id != 1111) AND ("COURSE_ID" > \'St. Paul\'\'s\' OR "COURSE_ID" = \'St. Paul\'\'s\' AND ("QUARTER_ID" > 1234 OR "QUARTER_ID" = 1234 AND ("RECD_TIMESTAMP" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "RECD_TIMESTAMP" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("REGISTRATION_DATE" > date_from_parts(1969, 7, 20) OR "REGISTRATION_DATE" = date_from_parts(1969, 7, 20) AND "APPROVED" >= false))))',
-    ],
-]
-
 # Notice the difference in case of column names and the quoting.
-QUERY_PARTITION_FILTER = [
-    [
-        '"quarter_id" <> 1111 AND ("course_id" < \'ALG001\' OR "course_id" = \'ALG001\' AND ("quarter_id" < 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" < date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" < true))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'ALG001\' OR "course_id" = \'ALG001\' AND ("quarter_id" > 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" > date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" >= true)))) AND ("course_id" < \'ALG002  t0.\' OR "course_id" = \'ALG002  t0.\' AND ("quarter_id" < 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" < date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" < true))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'ALG002  t0.\' OR "course_id" = \'ALG002  t0.\' AND ("quarter_id" > 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" > date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" >= true)))) AND ("course_id" < \'ALG003\' OR "course_id" = \'ALG003\' AND ("quarter_id" < 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" < date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" < false))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'ALG003\' OR "course_id" = \'ALG003\' AND ("quarter_id" > 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" > date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" >= false)))) AND ("course_id" < \'ALG004\' OR "course_id" = \'ALG004\' AND ("quarter_id" < 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" < date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" < false))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'ALG004\' OR "course_id" = \'ALG004\' AND ("quarter_id" > 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" > date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" >= false)))) AND ("course_id" < \'St. Edward\'\'s\' OR "course_id" = \'St. Edward\'\'s\' AND ("quarter_id" < 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" < date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" < true))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'St. Edward\'\'s\' OR "course_id" = \'St. Edward\'\'s\' AND ("quarter_id" > 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" > date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" >= true)))) AND ("course_id" < \'St. John\'\'s\' OR "course_id" = \'St. John\'\'s\' AND ("quarter_id" < 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" < date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" < true))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'St. John\'\'s\' OR "course_id" = \'St. John\'\'s\' AND ("quarter_id" > 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" > date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" >= true)))) AND ("course_id" < \'St. Jude\'\'s\' OR "course_id" = \'St. Jude\'\'s\' AND ("quarter_id" < 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" < date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" < false))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'St. Jude\'\'s\' OR "course_id" = \'St. Jude\'\'s\' AND ("quarter_id" > 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" > date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" >= false)))) AND ("course_id" < \'St. Paul\'\'s\' OR "course_id" = \'St. Paul\'\'s\' AND ("quarter_id" < 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" < date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" < false))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'St. Paul\'\'s\' OR "course_id" = \'St. Paul\'\'s\' AND ("quarter_id" > 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" > date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" >= false))))',
-    ],
-    [
-        '"quarter_id" <> 1111 AND ("course_id" < \'ALG001\' OR "course_id" = \'ALG001\' AND ("quarter_id" < 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" < date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" < true))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'ALG001\' OR "course_id" = \'ALG001\' AND ("quarter_id" > 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" > date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" >= true)))) AND ("course_id" < \'ALG002  t0.\' OR "course_id" = \'ALG002  t0.\' AND ("quarter_id" < 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" < date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" < true))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'ALG002  t0.\' OR "course_id" = \'ALG002  t0.\' AND ("quarter_id" > 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" > date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" >= true)))) AND ("course_id" < \'ALG003\' OR "course_id" = \'ALG003\' AND ("quarter_id" < 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" < date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" < false))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'ALG003\' OR "course_id" = \'ALG003\' AND ("quarter_id" > 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" > date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" >= false)))) AND ("course_id" < \'ALG004\' OR "course_id" = \'ALG004\' AND ("quarter_id" < 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" < date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" < false))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'ALG004\' OR "course_id" = \'ALG004\' AND ("quarter_id" > 5678 OR "quarter_id" = 5678 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" > date_from_parts(2023, 8, 23) OR "registration_date" = date_from_parts(2023, 8, 23) AND "approved" >= false)))) AND ("course_id" < \'St. Edward\'\'s\' OR "course_id" = \'St. Edward\'\'s\' AND ("quarter_id" < 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" < date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" < true))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'St. Edward\'\'s\' OR "course_id" = \'St. Edward\'\'s\' AND ("quarter_id" > 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" > date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" >= true)))) AND ("course_id" < \'St. John\'\'s\' OR "course_id" = \'St. John\'\'s\' AND ("quarter_id" < 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" < date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" < true))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'St. John\'\'s\' OR "course_id" = \'St. John\'\'s\' AND ("quarter_id" > 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 26, 16, 0, 0, 0) AND ("registration_date" > date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" >= true)))) AND ("course_id" < \'St. Jude\'\'s\' OR "course_id" = \'St. Jude\'\'s\' AND ("quarter_id" < 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" < date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" < false))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'St. Jude\'\'s\' OR "course_id" = \'St. Jude\'\'s\' AND ("quarter_id" > 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" > date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" >= false)))) AND ("course_id" < \'St. Paul\'\'s\' OR "course_id" = \'St. Paul\'\'s\' AND ("quarter_id" < 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" < timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" < date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" < false))))',
-        '"quarter_id" <> 1111 AND ("course_id" > \'St. Paul\'\'s\' OR "course_id" = \'St. Paul\'\'s\' AND ("quarter_id" > 1234 OR "quarter_id" = 1234 AND ("recd_timestamp" > timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) OR "recd_timestamp" = timestamp_from_parts(2023, 8, 27, 15, 0, 0, 0) AND ("registration_date" > date_from_parts(1969, 7, 20) OR "registration_date" = date_from_parts(1969, 7, 20) AND "approved" >= false))))',
-    ],
-]
 
 
 @pytest.mark.parametrize(
@@ -159,9 +109,7 @@ def test_generate_partitions_rows_per_partition(
 ):
     partition_table_test(
         tables="PSO_DATA_VALIDATOR.PUBLIC.TEST_GENERATE_PARTITIONS_V2",
-        partition_num=None,
         rows_per_partition=rows_per_partition,
-        expected_partition_count=len(expected_partition_sizes),
         expected_partition_sizes=expected_partition_sizes,
     )
 
@@ -173,14 +121,14 @@ def test_generate_partitions_rows_per_partition(
 def test_generate_partitions(tmp_path: pathlib.Path):
     """Test generate table partitions on Snowflake"""
     partition_table_test(
-        EXPECTED_PARTITION_FILTER,
         tables="PSO_DATA_VALIDATOR.PUBLIC.TEST_GENERATE_PARTITIONS_V2",
+        expected_rows=32,
     )
     partition_query_test(
-        QUERY_PARTITION_FILTER,
         tmp_path,
         tables="PSO_DATA_VALIDATOR.PUBLIC.TEST_GENERATE_PARTITIONS_V2",
         filters='"quarter_id" <> 1111',
+        expected_rows=32,
     )
 
 
@@ -188,28 +136,15 @@ def test_generate_partitions(tmp_path: pathlib.Path):
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
-def test_generate_partitions_large_decimal_pk(tmp_path: pathlib.Path):
-    """Test generate partitions on Snowflake with a large decimal primary key."""
-    expected_filter = [
-        [
-            '"ID" < 323456789012345678901234567890',
-            '"ID" >= 323456789012345678901234567890',
-        ],
-        [
-            '"ID" < 323456789012345678901234567890',
-            '"ID" >= 323456789012345678901234567890',
-        ],
-    ]
+def test_generate_partitions_large_decimal_pk():
     partition_table_test(
-        expected_filter,
         pk="id",
         tables="PSO_DATA_VALIDATOR.PUBLIC.DVT_LARGE_DECIMALS",
         filters=None,
-        partition_num=2,
-        parts_per_file=2,
-    )
-    large_decimal_partition_test(
-        tmp_path, table="PSO_DATA_VALIDATOR.PUBLIC.DVT_LARGE_DECIMALS"
+        comparison="--comparison-fields=col_data",
+        expected_ids=[
+            Decimal(f"{i}23456789012345678901234567890") for i in range(1, 6)
+        ],
     )
 
 
@@ -756,14 +691,4 @@ def test_connections_add(caplog, tmp_path, monkeypatch):
     ]
     connections_add_test(
         caplog, consts.SOURCE_TYPE_SNOWFLAKE, conn_args, tmp_path, monkeypatch
-    )
-
-
-@mock.patch(
-    "data_validation.state_manager.StateManager.get_connection_config",
-    new=mock_get_connection_config,
-)
-def test_generate_partitions_large_decimal_keys(tmp_path):
-    large_decimal_partition_test(
-        tmp_path, table="PSO_DATA_VALIDATOR.PUBLIC.DVT_LARGE_DECIMALS"
     )

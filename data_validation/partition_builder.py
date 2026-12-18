@@ -47,6 +47,24 @@ class PartitionBuilder:
         # The function name is a bit of a misnomer, it's checking if there is a time part.
         return value.hour + value.minute + value.second + value.microsecond == 0
 
+    @staticmethod
+    def _to_key_literal(key_column, raw_value):
+        # Oracle DATE may have a time component (issue #1474).
+        if (
+            key_column.type().is_date()
+            and isinstance(raw_value, datetime.datetime)
+            and PartitionBuilder._definitely_no_time_part(raw_value)
+        ):
+            return ibis.literal(raw_value.date())
+        if isinstance(raw_value, decimal.Decimal) and raw_value.is_finite():
+            # Ibis's inferred Decimal can round to 38 digits. Fixed-point text
+            # removes surplus fractional zeros without using the Decimal context.
+            value = decimal.Decimal(format_decimal_literal(raw_value))
+            _, digits, exponent = value.as_tuple()
+            scale = -exponent
+            return ibis.literal(value, type=dt.Decimal(max(len(digits), scale), scale))
+        return ibis.literal(raw_value)
+
     def _get_arg_config_dir(self) -> str:
         """Return String yaml config folder path."""
         if not self.args.config_dir:
@@ -292,32 +310,13 @@ class PartitionBuilder:
             source_where_list = []
             target_where_list = []
 
-            def to_key_literal(key_column, raw_value):
-                # Due to issue 1474, the type can be datetime.datetime or datetime.date
-                if (
-                    key_column.type().is_date()
-                    and isinstance(raw_value, datetime.datetime)
-                    and self._definitely_no_time_part(raw_value)
-                ):
-                    return ibis.literal(raw_value.date())
-                # Preserve exact precision and avoid scientific notation or trailing zeros.
-                # Untyped ibis.literal(Decimal) in Ibis 7.1 rounds >38 digits and emits E+.
-                if isinstance(raw_value, decimal.Decimal) and raw_value.is_finite():
-                    value = decimal.Decimal(format_decimal_literal(raw_value))
-                    tup = value.as_tuple()
-                    scale = max(-tup.exponent, 0)
-                    int_digits = max(len(tup.digits) + max(tup.exponent, 0) - scale, 0)
-                    precision = max(int_digits + scale, 1)
-                    return ibis.literal(value, type=dt.Decimal(precision, scale))
-                return ibis.literal(raw_value)
-
             # Given a list of primary keys and corresponding values, the following functions build the filter
             # expression to find all rows before (less_than_value) or at/after (geq_value) the row
             # containing the values in the sort order.
 
             def less_than_value(table, keys, values):
                 key_column = table.__getattr__(keys[0])
-                key_literal = to_key_literal(key_column, values[0])
+                key_literal = self._to_key_literal(key_column, values[0])
                 if len(keys) == 1:
                     return key_column < key_literal
                 else:
@@ -328,7 +327,7 @@ class PartitionBuilder:
 
             def geq_value(table, keys, values):
                 key_column = table.__getattr__(keys[0])
-                key_literal = to_key_literal(key_column, values[0])
+                key_literal = self._to_key_literal(key_column, values[0])
                 if len(keys) == 1:
                     return key_column >= key_literal
                 else:

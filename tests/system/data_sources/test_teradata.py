@@ -15,12 +15,13 @@
 import os
 from unittest import mock
 
+from decimal import Decimal
+
 import pytest
 import pathlib
 
 from data_validation import cli_tools, data_validation, consts
 from tests.system.data_sources.common_functions import (
-    large_decimal_partition_test,
     DVT_CORE_TYPES_COLUMNS,
     DVT_TRICKY_DATES_COLUMNS,
     binary_key_assertions,
@@ -31,7 +32,6 @@ from tests.system.data_sources.common_functions import (
     id_column_row_validation_test,
     id_column_query_row_validation_test,
     id_type_test_assertions,
-    large_decimal_partition_test,
     null_not_null_assertions,
     partition_table_test,
     partition_query_test,
@@ -220,18 +220,6 @@ DVT_CORE_TYPES_RAW_DATA_TYPES = [
     ("col_date", "DATE", None, 4, None, None, True),
     ("col_datetime", "TIMESTAMP", None, 23, 0, 3, True),
     ("col_tstz", "TIMESTAMP WITH TIME ZONE", None, 29, 0, 3, True),
-]
-
-
-EXPECTED_DATETIME_ID_PARTITION_FILTER = [
-    [
-        " ( NOT other_data IS NULL ) AND ( \"id\" < '2020-03-01T12:00:00' )",
-        " ( NOT other_data IS NULL ) AND ( \"id\" >= '2020-03-01T12:00:00' )",
-    ],
-    [
-        " ( NOT other_data IS NULL ) AND ( \"id\" < '2020-03-01T12:00:00' )",
-        " ( NOT other_data IS NULL ) AND ( \"id\" >= '2020-03-01T12:00:00' )",
-    ],
 ]
 
 
@@ -521,33 +509,6 @@ def test_row_validation_core_types_auto_pks():
     )
 
 
-# Expected result from partitioning table on 3 keys
-EXPECTED_PARTITION_FILTER = [
-    [
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" < 'St. Edward''s') OR ((\"course_id\" = 'St. Edward''s') AND ((\"quarter_id\" < 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" < '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" < '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" < 1)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. Edward''s') OR ((\"course_id\" = 'St. Edward''s') AND ((\"quarter_id\" > 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" > '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" > '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" >= 1))))))))) AND ((\"course_id\" < 'St. Edward''s') OR ((\"course_id\" = 'St. Edward''s') AND ((\"quarter_id\" < 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" < '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" < '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" < 1)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. Edward''s') OR ((\"course_id\" = 'St. Edward''s') AND ((\"quarter_id\" > 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" > '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" > '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" >= 1))))))))) AND ((\"course_id\" < 'St. John''s') OR ((\"course_id\" = 'St. John''s') AND ((\"quarter_id\" < 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" < '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" < '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" < 1)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. John''s') OR ((\"course_id\" = 'St. John''s') AND ((\"quarter_id\" > 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" > '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" > '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" >= 1))))))))) AND ((\"course_id\" < 'St. John''s') OR ((\"course_id\" = 'St. John''s') AND ((\"quarter_id\" < 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" < '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" < '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" < 1)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. John''s') OR ((\"course_id\" = 'St. John''s') AND ((\"quarter_id\" > 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" > '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" > '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" >= 1))))))))) AND ((\"course_id\" < 'St. Jude''s') OR ((\"course_id\" = 'St. Jude''s') AND ((\"quarter_id\" < 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" < '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" < '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" < 0)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. Jude''s') OR ((\"course_id\" = 'St. Jude''s') AND ((\"quarter_id\" > 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" > '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" > '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" >= 0))))))))) AND ((\"course_id\" < 'St. Jude''s') OR ((\"course_id\" = 'St. Jude''s') AND ((\"quarter_id\" < 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" < '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" < '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" < 0)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. Jude''s') OR ((\"course_id\" = 'St. Jude''s') AND ((\"quarter_id\" > 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" > '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" > '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" >= 0))))))))) AND ((\"course_id\" < 'St. Paul''s') OR ((\"course_id\" = 'St. Paul''s') AND ((\"quarter_id\" < 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" < '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" < '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" < 0)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. Paul''s') OR ((\"course_id\" = 'St. Paul''s') AND ((\"quarter_id\" > 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" > '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" > '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" >= 0))))))))) AND ((\"course_id\" < 'St. Paul''s') OR ((\"course_id\" = 'St. Paul''s') AND ((\"quarter_id\" < 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" < '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" < '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" < 0)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. Paul''s') OR ((\"course_id\" = 'St. Paul''s') AND ((\"quarter_id\" > 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" > '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" > '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" >= 0)))))))))",
-    ],
-    [
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" < 'St. Edward''s') OR ((\"course_id\" = 'St. Edward''s') AND ((\"quarter_id\" < 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" < '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" < '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" < 1)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. Edward''s') OR ((\"course_id\" = 'St. Edward''s') AND ((\"quarter_id\" > 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" > '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" > '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" >= 1))))))))) AND ((\"course_id\" < 'St. Edward''s') OR ((\"course_id\" = 'St. Edward''s') AND ((\"quarter_id\" < 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" < '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" < '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" < 1)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. Edward''s') OR ((\"course_id\" = 'St. Edward''s') AND ((\"quarter_id\" > 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" > '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" > '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" >= 1))))))))) AND ((\"course_id\" < 'St. John''s') OR ((\"course_id\" = 'St. John''s') AND ((\"quarter_id\" < 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" < '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" < '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" < 1)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. John''s') OR ((\"course_id\" = 'St. John''s') AND ((\"quarter_id\" > 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" > '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" > '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" >= 1))))))))) AND ((\"course_id\" < 'St. John''s') OR ((\"course_id\" = 'St. John''s') AND ((\"quarter_id\" < 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" < '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" < '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" < 1)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. John''s') OR ((\"course_id\" = 'St. John''s') AND ((\"quarter_id\" > 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" > '2023-08-26T16:00:00') OR ((\"recd_timestamp\" = '2023-08-26T16:00:00') AND ((\"registration_date\" > '2023-08-23') OR ((\"registration_date\" = '2023-08-23') AND (\"approved\" >= 1))))))))) AND ((\"course_id\" < 'St. Jude''s') OR ((\"course_id\" = 'St. Jude''s') AND ((\"quarter_id\" < 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" < '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" < '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" < 0)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. Jude''s') OR ((\"course_id\" = 'St. Jude''s') AND ((\"quarter_id\" > 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" > '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" > '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" >= 0))))))))) AND ((\"course_id\" < 'St. Jude''s') OR ((\"course_id\" = 'St. Jude''s') AND ((\"quarter_id\" < 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" < '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" < '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" < 0)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. Jude''s') OR ((\"course_id\" = 'St. Jude''s') AND ((\"quarter_id\" > 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" > '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" > '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" >= 0))))))))) AND ((\"course_id\" < 'St. Paul''s') OR ((\"course_id\" = 'St. Paul''s') AND ((\"quarter_id\" < 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" < '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" < '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" < 0)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. Paul''s') OR ((\"course_id\" = 'St. Paul''s') AND ((\"quarter_id\" > 1234) OR ((\"quarter_id\" = 1234) AND ((\"recd_timestamp\" > '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" > '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" >= 0))))))))) AND ((\"course_id\" < 'St. Paul''s') OR ((\"course_id\" = 'St. Paul''s') AND ((\"quarter_id\" < 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" < '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" < '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" < 0)))))))))",
-        "(course_id LIKE 'St. %''s') AND ((\"course_id\" > 'St. Paul''s') OR ((\"course_id\" = 'St. Paul''s') AND ((\"quarter_id\" > 5678) OR ((\"quarter_id\" = 5678) AND ((\"recd_timestamp\" > '2023-08-27T15:00:00') OR ((\"recd_timestamp\" = '2023-08-27T15:00:00') AND ((\"registration_date\" > '1969-07-20') OR ((\"registration_date\" = '1969-07-20') AND (\"approved\" >= 0)))))))))",
-    ],
-]
-
-
 @pytest.mark.parametrize(
     "rows_per_partition,expected_partition_sizes",
     [(10, [10, 6]), (8, [8, 8]), (16, [16])],
@@ -562,9 +523,7 @@ def test_generate_partitions_rows_per_partition(
     partition_table_test(
         tables="udf.test_generate_partitions_v2",
         filters="course_id LIKE 'St. %''s'",
-        partition_num=None,
         rows_per_partition=rows_per_partition,
-        expected_partition_count=len(expected_partition_sizes),
         expected_partition_sizes=expected_partition_sizes,
     )
 
@@ -576,15 +535,15 @@ def test_generate_partitions_rows_per_partition(
 def test_generate_partitions(tmp_path: pathlib.Path):
     """Test generate partitions, first on table, then custom query on Teradata."""
     partition_table_test(
-        EXPECTED_PARTITION_FILTER,
         tables="udf.test_generate_partitions_v2",
         filters="course_id LIKE 'St. %''s'",
+        expected_rows=16,
     )
     partition_query_test(
-        EXPECTED_PARTITION_FILTER,
         tmp_path,
         tables="udf.test_generate_partitions_v2",
         filters="course_id LIKE 'St. %''s'",
+        expected_rows=16,
     )
 
 
@@ -592,27 +551,16 @@ def test_generate_partitions(tmp_path: pathlib.Path):
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
-def test_generate_partitions_large_decimal_pk(tmp_path: pathlib.Path):
-    """Test generate partitions on Teradata with a large decimal primary key."""
-    expected_filter = [
-        [
-            '"id" < 323456789012345678901234567890',
-            '"id" >= 323456789012345678901234567890',
-        ],
-        [
-            '"id" < 323456789012345678901234567890',
-            '"id" >= 323456789012345678901234567890',
-        ],
-    ]
+def test_generate_partitions_large_decimal_pk():
     partition_table_test(
-        expected_filter,
         pk="id",
         tables="udf.dvt_large_decimals",
         filters=None,
-        partition_num=2,
-        parts_per_file=2,
+        comparison="--comparison-fields=col_data",
+        expected_ids=[
+            Decimal(f"{i}23456789012345678901234567890") for i in range(1, 6)
+        ],
     )
-    large_decimal_partition_test(tmp_path, table="udf.dvt_large_decimals")
 
 
 @mock.patch(
@@ -789,7 +737,6 @@ def test_generate_partitions_datetime_pk():
     """Test generate partitions on datetime primary key"""
     pytest.skip("Skipping test_generate_partitions_datetime_pk because of issue-1443")
     partition_table_test(
-        EXPECTED_DATETIME_ID_PARTITION_FILTER,
         pk="id",
         tables="udf.dvt_datetime_id",
         filters="other_data IS NOT NULL",
@@ -1216,11 +1163,3 @@ def test_connections_add(caplog, tmp_path, monkeypatch):
     connections_add_test(
         caplog, consts.SOURCE_TYPE_TERADATA, conn_args, tmp_path, monkeypatch
     )
-
-
-@mock.patch(
-    "data_validation.state_manager.StateManager.get_connection_config",
-    new=mock_get_connection_config,
-)
-def test_generate_partitions_large_decimal_keys(tmp_path):
-    large_decimal_partition_test(tmp_path, table="udf.dvt_large_decimals")

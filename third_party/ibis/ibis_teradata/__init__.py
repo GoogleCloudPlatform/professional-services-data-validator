@@ -271,7 +271,8 @@ class Backend(BaseSQLBackend):
         pass
 
     def fetch_from_cursor(self, cursor, schema):
-        pass
+        # BaseSQLBackend.execute applies the expression schema to this frame.
+        return pandas.DataFrame.from_records(cursor.fetchall(), columns=schema.names)
 
     def dvt_tuple_in_supported(self) -> bool:
         """Return True if backend client supports native SQL tuple/struct IN expressions."""

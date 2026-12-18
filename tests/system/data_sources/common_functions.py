@@ -16,21 +16,17 @@ import json
 import logging
 import os
 import random
-import re
 import string
 from decimal import Decimal
 from typing import TYPE_CHECKING, Optional, Tuple
 import pathlib
 
-import pandas
 import pytest
 from unittest import mock
 
 from data_validation import __main__ as main
 from data_validation import (
     cli_tools,
-    clients,
-    config_runner,
     consts,
     data_validation,
     find_tables,
@@ -40,12 +36,15 @@ from data_validation import (
     validation_runner,
 )
 from data_validation.partition_builder import PartitionBuilder
-from data_validation.query_builder.query_builder import FilterField
 
 if TYPE_CHECKING:
     from argparse import Namespace
     from pandas import DataFrame
 
+
+DVT_LARGE_DECIMAL_IDS = tuple(
+    Decimal(f"{i}23456789012345678901234567890") for i in range(1, 6)
+)
 
 DVT_CORE_TYPES_COLUMNS = [
     "id",
@@ -596,271 +595,149 @@ def fixed_char_varchar_test(
 
 
 def partition_table_test(
-    expected_filter: Optional[list] = None,
-    pk="course_id,quarter_id,recd_timestamp,registration_date,approved",
-    tables="pso_data_validator.test_generate_partitions_v2",
-    filters="quarter_id != 1111",
-    partition_num=9,
-    parts_per_file=5,
-    rows_per_partition: Optional[int] = None,
-    expected_partition_count: Optional[int] = None,
-    expected_partition_sizes: Optional[list] = None,
-):
-    """Test generate table partitions for a database. Usually only the partition_filter is different
-    because of the differences in SQL between the databases. Some databases have different table names,
-    Teradata has a different syntax for inequality and Postgres has different column names/types for primary keys.
-    The unit tests in tests/unit/test_partition_builder.py check if the filters are split into configs and
-    stored in the filesystem correctly.
-    """
-
-    parser = cli_tools.configure_arg_parser()
-    cli_arg_list = [
-        "generate-table-partitions",
-        "-sc=mock-conn",
-        "-tc=mock-conn",
-        f"-tbls={tables}",
-        f"-pk={pk}",
-        "-hash=*",
-        "-cdir=/home/users/yaml",
-        f"-pn={partition_num}" if partition_num is not None else None,
-        (
-            f"--rows-per-partition={rows_per_partition}"
-            if rows_per_partition is not None
-            else None
-        ),
-        f"-ppf={parts_per_file}",
-        f"-filters={filters}" if filters else None,
-    ]
-    cli_arg_list = [_ for _ in cli_arg_list if _]
-    args = parser.parse_args(cli_arg_list)
-    config_managers = main.build_config_managers_from_args(args, consts.ROW_VALIDATION)
-    partition_builder = PartitionBuilder(config_managers, args)
-    partition_filters = partition_builder._get_partition_key_filters()
-
-    assert len(partition_filters) == 1  # only one pair of tables
-    partition_count = (
-        expected_partition_count
-        if expected_partition_count is not None
-        else partition_builder.args.partition_num
-    )
-    assert len(partition_filters[0][0]) == partition_count
-    assert len(partition_filters[0][1]) == partition_count
-    if expected_filter is not None:
-        assert partition_filters[0] == expected_filter
-    if expected_partition_sizes is not None:
-        config_manager = config_managers[0]
-        for client, schema, table_name, filters_for_side in (
-            (
-                config_manager.source_client,
-                config_manager.source_schema,
-                config_manager.source_table,
-                partition_filters[0][0],
-            ),
-            (
-                config_manager.target_client,
-                config_manager.target_schema,
-                config_manager.target_table,
-                partition_filters[0][1],
-            ),
-        ):
-            table = clients.get_ibis_table(client, schema, table_name)
-            if filters:
-                table = table.filter(FilterField.custom(filters).compile(table))
-
-            def count_rows(query):
-                count = query.count().force_cast("int64").execute()
-                if isinstance(count, pandas.DataFrame):
-                    count = count.iloc[0, 0]
-                return int(count)
-
-            sizes = []
-            for partition_filter in filters_for_side:
-                filtered = table.filter(
-                    FilterField.custom(partition_filter).compile(table)
-                )
-                sizes.append(count_rows(filtered))
-            assert sizes == expected_partition_sizes
-            union_filter = FilterField.or_(
-                [
-                    FilterField.custom(partition_filter)
-                    for partition_filter in filters_for_side
-                ]
-            )
-            covered_rows = count_rows(table.filter(union_filter.compile(table)))
-            assert covered_rows == sum(sizes) == count_rows(table)
-
-
-def partition_query_test(
-    expected_filter: str,
-    tmp_path: pathlib.Path,
-    pk="course_id,quarter_id,recd_timestamp,registration_date,approved",
-    tables="pso_data_validator.test_generate_partitions_v2",
-    filters="quarter_id != 1111",
-):
-    """Test generate table partitions for custom queries. Usually only the partition_filter is different
-    because of the differences in SQL between the databases. Some databases have different table names,
-    Teradata has a different syntax for inequality and Postgres has different column names/types for primary keys.
-    The unit tests in tests/unit/test_partition_builder.py check if the filters are split into configs and
-    stored in the filesystem correctly.
-    """
-    tables_list = tables.split("=")
-    source_table_name = tables_list[0]
-    target_table_name = tables_list[1] if len(tables_list) == 2 else tables_list[0]
-    target_query = f"select * from {target_table_name}"
-    source_query = f"select * from {source_table_name}"
-    source_query_file = tmp_path / "source_query.sql"
-    source_query_file.write_text(source_query)
-
-    parser = cli_tools.configure_arg_parser()
-    args = parser.parse_args(
-        [
-            "generate-table-partitions",
-            "-sc=mock-conn",
-            "-tc=mock-conn",
-            f"-sqf={str(source_query_file)}",
-            f"-tq={target_query}",
-            f"-pk={pk}",
-            "-hash=*",
-            "-cdir=/home/users/yaml",
-            "-pn=9",
-            "-ppf=5",
-            f"-filters={filters}",
-        ]
-    )
-    setattr(args, "custom_query_type", "row")
-    config_managers = main.build_config_managers_from_args(args, consts.CUSTOM_QUERY)
-    partition_builder = PartitionBuilder(config_managers, args)
-    partition_filters = partition_builder._get_partition_key_filters()
-
-    assert len(partition_filters) == 1  # only one pair of tables
-    # Number of partitions is as requested - assume table rows > partitions requested
-    assert len(partition_filters[0][0]) == partition_builder.args.partition_num
-    assert partition_filters[0] == expected_filter
-
-
-def generate_and_run_table_partitions_test(
-    config_path: pathlib.Path,
-    sc="bq-conn",
-    tc="bq-conn",
-    tables="pso_data_validator.test_generate_partitions_v2",
-    pk="course_id,quarter_id,recd_timestamp,registration_date,approved",
-    hash: str = "*",
-    concat: Optional[str] = None,
-    partition_num: int = 2,
-):
-    # cdir = f"/tmp/yaml/{get_random_string()}"
-    # Generate partition configs:
-    parser = cli_tools.configure_arg_parser()
-    if concat:
-        col_option = f"--concat={concat}"
-    else:
-        col_option = f"--hash={hash}"
-    cli_arg_list = [
-        "generate-table-partitions",
-        f"-sc={sc}",
-        f"-tc={tc}",
-        f"-tbls={tables}",
-        f"-pk={pk}",
-        col_option,
-        f"-cdir={config_path}",
-        f"-pn={partition_num}",
-    ]
-    cli_arg_list = [_ for _ in cli_arg_list if _]
-    args = parser.parse_args(cli_arg_list)
-    config_managers = main.build_config_managers_from_args(args, consts.ROW_VALIDATION)
-    partition_builder = PartitionBuilder(config_managers, args)
-    partition_builder.partition_configs()
-
-    config_dir = config_path / tables
-    assert (
-        len(os.listdir(config_dir)) == partition_num
-    ), f"{len(os.listdir(config_dir))} != {partition_num=}"
-
-    # Run the validations:
-    cli_arg_list = [
-        "configs",
-        "run",
-        f"-cdir={config_dir}",
-    ]
-    cli_arg_list = [_ for _ in cli_arg_list if _]
-    args = parser.parse_args(cli_arg_list)
-    # It is not trivial to access the results Dataframe due to how config_runner() is structured.
-    # Here we just ensure the command completes without throwing an exception.
-    config_runner.config_runner(args)
-
-
-def large_decimal_partition_test(
-    config_path: pathlib.Path,
-    table="pso_data_validator.dvt_large_decimals",
     *,
+    tables="pso_data_validator.test_generate_partitions_v2",
+    pk="course_id,quarter_id,recd_timestamp,registration_date,approved",
+    filters="quarter_id != 1111",
+    partition_num=None,
+    rows_per_partition=None,
+    expected_partition_sizes=None,
+    expected_rows=None,
+    expected_ids=None,
     sc="mock-conn",
     tc="mock-conn",
-    source_query=None,
-    target_query=None,
-    expected_ids=None,
+    comparison="--hash=*",
+    query_args=(),
 ):
-    """Check exact boundary SQL and execute every generated one-row partition."""
-    if expected_ids is None:
-        expected_ids = [
-            Decimal(f"{i}23456789012345678901234567890") for i in range(1, 6)
-        ]
-    if source_query:
-        table_args = [
-            f"-sq={source_query}",
-            f"-tq={target_query or source_query}",
-        ]
+    """Execute each generated partition and check its row validation results."""
+    if rows_per_partition is not None:
+        partition_arg = f"--rows-per-partition={rows_per_partition}"
+        partition_count = len(expected_partition_sizes)
     else:
-        table_args = [f"-tbls={table}"]
+        partition_count = partition_num or (len(expected_ids) if expected_ids else 9)
+        partition_arg = f"--partition-num={partition_count}"
 
-    parser = cli_tools.configure_arg_parser()
-    args = parser.parse_args(
+    args = cli_tools.configure_arg_parser().parse_args(
         [
             "generate-table-partitions",
             f"-sc={sc}",
             f"-tc={tc}",
-            "-pk=id",
-            "--comparison-fields=col_data",
-            f"-cdir={config_path}",
-            f"-pn={len(expected_ids)}",
-            *table_args,
+            f"-pk={pk}",
+            comparison,
+            # The CLI requires a directory even when the configs stay in memory.
+            "-cdir=unused",
+            "--parts-per-file=1",
+            partition_arg,
+            *(query_args or [f"-tbls={tables}"]),
+            *([f"-filters={filters}"] if filters else []),
         ]
     )
-    main.partition_and_store_config_files(args)
+    validation_type = consts.ROW_VALIDATION
+    if query_args:
+        args.custom_query_type = consts.ROW_VALIDATION.lower()
+        validation_type = consts.CUSTOM_QUERY
 
-    files = sorted(config_path.rglob("*.yaml"))
-    assert len(files) == len(expected_ids)
-    for index, config_file in enumerate(files):
-        args = parser.parse_args(["configs", "run", f"-c={config_file}"])
-        [config_manager] = config_runner.build_config_managers_from_yaml(
-            args, str(config_file)
-        )
-        try:
-            [boundary] = config_manager.filters
-            expected_bounds = expected_ids[max(1, index) : index + 2]
-            for side in ("source", "target"):
-                assert not re.search(r"\de[+-]?\d", boundary[side], re.I)
-                actual_bounds = [
-                    Decimal(literal)
-                    for literal in re.findall(
-                        r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?", boundary[side], re.I
-                    )
-                ]
-                assert actual_bounds == expected_bounds
+    config_managers = main.build_config_managers_from_args(args, validation_type)
+    [config_manager] = config_managers
+    try:
+        builder = PartitionBuilder(config_managers, args)
+        builder.check_partition_configs()
+        partition_filters = builder._get_partition_key_filters()
+        [(source_filters, target_filters)] = partition_filters
+        assert len(source_filters) == len(target_filters) == partition_count
+        [folder] = builder._add_partition_filters(partition_filters)
+        assert len(folder["yaml_files"]) == partition_count
 
+        group_columns = {
+            field[consts.CONFIG_FIELD_ALIAS] for field in config_manager.primary_keys
+        }
+        comparison_names = {
+            field[consts.CONFIG_FIELD_ALIAS]
+            for field in config_manager.comparison_fields
+        }
+        seen_groups = set()
+        seen_ids = []
+        partition_sizes = []
+        for index, entry in enumerate(folder["yaml_files"], start=1):
+            yaml_config = entry["yaml_config"]
+            [config] = yaml_config[consts.YAML_VALIDATIONS]
+            config.update(
+                {
+                    consts.CONFIG_SOURCE_CONN: config_manager.get_source_connection(),
+                    consts.CONFIG_TARGET_CONN: config_manager.get_target_connection(),
+                    consts.CONFIG_RESULT_HANDLER: yaml_config[
+                        consts.YAML_RESULT_HANDLER
+                    ],
+                }
+            )
             validator = data_validation.DataValidation(
-                config_manager.config,
+                config,
                 cached_source_client=config_manager.source_client,
                 cached_target_client=config_manager.target_client,
             )
             result = validator.execute()
-            assert result["validation_status"].tolist() == [
-                consts.VALIDATION_STATUS_SUCCESS
-            ]
-            [key_json] = result[consts.GROUP_BY_COLUMNS]
-            [key] = json.loads(key_json).values()
-            assert Decimal(key) == expected_ids[index]
-        finally:
-            config_manager.close_client_connections()
+            assert not result.empty, f"Partition {index} returned no validation results"
+            successful = result[consts.VALIDATION_STATUS].isin(
+                [consts.VALIDATION_STATUS_SUCCESS]
+            )
+            assert (
+                successful.all()
+            ), f"Partition {index} has failed validations:\n{result.loc[~successful]}"
+            assert result[consts.GROUP_BY_COLUMNS].notna().all(), result
+
+            groups = result.groupby(consts.GROUP_BY_COLUMNS, sort=False)
+            partition_sizes.append(groups.ngroups)
+            partition_ids = []
+            for group, rows in groups:
+                names = rows[consts.VALIDATION_NAME].tolist()
+                assert (
+                    len(names) == len(comparison_names)
+                    and set(names) == comparison_names
+                )
+                keys = json.loads(group, parse_float=Decimal, parse_int=Decimal)
+                assert keys.keys() == group_columns
+                assert (
+                    None not in keys.values()
+                ), f"Partition {index} has a null key: {keys}"
+                group_key = tuple(sorted(keys.items()))
+                assert (
+                    group_key not in seen_groups
+                ), f"Partition {index} repeats a primary key: {keys}"
+                seen_groups.add(group_key)
+                if expected_ids is not None:
+                    [key] = keys.values()
+                    partition_ids.append(Decimal(key))
+            seen_ids.extend(sorted(partition_ids))
+
+        if expected_partition_sizes is not None:
+            assert partition_sizes == expected_partition_sizes
+        if expected_rows is not None:
+            assert len(seen_groups) == expected_rows
+        if expected_ids is not None:
+            assert seen_ids == list(expected_ids)
+            if partition_count == len(expected_ids):
+                assert partition_sizes == [1] * partition_count
+    finally:
+        config_manager.close_client_connections()
+
+
+def partition_query_test(
+    tmp_path: pathlib.Path,
+    *,
+    tables="pso_data_validator.test_generate_partitions_v2",
+    **kwargs,
+):
+    """Exercise a source query file and an inline target query."""
+    source_table, _, target_table = tables.partition("=")
+    source_query_file = tmp_path / "source_query.sql"
+    source_query_file.write_text(f"select * from {source_table}")
+    partition_table_test(
+        query_args=(
+            f"-sqf={source_query_file}",
+            f"-tq=select * from {target_table or source_table}",
+        ),
+        **kwargs,
+    )
 
 
 def custom_query_validation_test(

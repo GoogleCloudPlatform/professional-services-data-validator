@@ -16,11 +16,13 @@ import os
 from unittest import mock
 
 import ibis
+from decimal import Decimal
+
 import pytest
 
 from data_validation import cli_tools, clients, consts
 from tests.system.data_sources.common_functions import (
-    large_decimal_partition_test,
+    partition_table_test,
     DVT_CORE_TYPES_COLUMNS,
     DVT_TRICKY_DATES_COLUMNS,
     binary_key_assertions,
@@ -813,5 +815,13 @@ def test_db2_zos_expressions():
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
-def test_generate_partitions_large_decimal_keys(tmp_path):
-    large_decimal_partition_test(tmp_path)
+def test_generate_partitions_large_decimal_keys():
+    partition_table_test(
+        tables="pso_data_validator.dvt_large_decimals",
+        pk="id",
+        filters=None,
+        comparison="--comparison-fields=col_data",
+        expected_ids=[
+            Decimal(f"{i}23456789012345678901234567890") for i in range(1, 6)
+        ],
+    )

@@ -29,6 +29,7 @@ import ibis
 import ibis.expr.datatypes as dt
 import pandas
 import pyarrow as pa
+import yaml
 import sqlalchemy as sa
 from sqlalchemy.dialects import oracle
 
@@ -911,21 +912,28 @@ def test_rows_per_partition_generated_sql_filters(module_under_test):
         assert actual == expected
 
 
-@pytest.mark.parametrize("bad_side", [None, "source", "target"])
-def test_system_partition_helper_checks_coverage(bad_side):
+@pytest.mark.parametrize("bad_side", [None, "source", "target", "both"])
+def test_system_partition_helper_checks_coverage(tmp_path, bad_side):
     from tests.system.data_sources import common_functions
     from third_party.ibis.ibis_addon import operations
 
-    client = ibis.sqlite.connect(":memory:")
-    client.create_table("items", obj=pandas.DataFrame({"id": range(34)}))
-    config_manager = mock.Mock(
-        source_client=client,
-        target_client=client,
-        source_schema=None,
-        target_schema=None,
-        source_table="items",
-        target_table="items",
+    database = tmp_path / "partitions.sqlite"
+    client = ibis.sqlite.connect(database)
+    client.create_table(
+        "items",
+        obj=pandas.DataFrame(
+            {"id": range(34), "int_value": range(34), "text_value": ["value"] * 34}
+        ),
     )
+    target_client = ibis.sqlite.connect(database)
+    client._source_type = target_client._source_type = client.name
+    config = _generate_config_manager("items").config
+    config[consts.CONFIG_SOURCE_CONN] = {consts.SOURCE_TYPE: client.name}
+    config[consts.CONFIG_TARGET_CONN] = {consts.SOURCE_TYPE: client.name}
+    config[consts.CONFIG_FILTERS] = [
+        {"type": "custom", "source": "id >= 2", "target": "id >= 2"}
+    ]
+    config_manager = ConfigManager(config, client, target_client)
     valid_filters = [
         "id < 12",
         "id >= 12 AND id < 22",
@@ -933,33 +941,63 @@ def test_system_partition_helper_checks_coverage(bad_side):
         "id >= 32",
     ]
     overlapping_filters = [valid_filters[0], valid_filters[0], *valid_filters[2:]]
-    source_filters = overlapping_filters if bad_side == "source" else valid_filters
-    target_filters = overlapping_filters if bad_side == "target" else valid_filters
-    builder = mock.Mock()
-    builder._get_partition_key_filters.return_value = [[source_filters, target_filters]]
+    source_filters = (
+        overlapping_filters if bad_side in ("source", "both") else valid_filters
+    )
+    target_filters = (
+        overlapping_filters if bad_side in ("target", "both") else valid_filters
+    )
 
     with mock.patch.object(
         common_functions.main,
         "build_config_managers_from_args",
         return_value=[config_manager],
     ), mock.patch.object(
-        common_functions, "PartitionBuilder", return_value=builder
+        PartitionBuilder,
+        "_get_partition_key_filters",
+        return_value=[[source_filters, target_filters]],
     ), mock.patch.dict(
         client.compiler.translator_class._registry,
         {operations.RawSQL: operations.sa_format_raw_sql},
     ):
         kwargs = dict(
             filters="id >= 2",
-            partition_num=None,
             rows_per_partition=10,
-            expected_partition_count=4,
             expected_partition_sizes=[10, 10, 10, 2],
         )
         if bad_side:
-            with pytest.raises(AssertionError):
+            reason = (
+                "repeats a primary key" if bad_side == "both" else "failed validations"
+            )
+            with pytest.raises(AssertionError, match=reason):
                 common_functions.partition_table_test(**kwargs)
         else:
             common_functions.partition_table_test(**kwargs)
+
+
+def test_partition_helper_rejects_null_key_component():
+    from tests.system.data_sources import common_functions
+
+    manager = _generate_config_manager()
+    result = pandas.DataFrame(
+        {
+            consts.GROUP_BY_COLUMNS: ['{"id": null}'] * 2,
+            consts.VALIDATION_NAME: ["int_value", "text_value"],
+            consts.VALIDATION_STATUS: [consts.VALIDATION_STATUS_SUCCESS] * 2,
+        }
+    )
+    with mock.patch.object(
+        common_functions.main, "build_config_managers_from_args", return_value=[manager]
+    ), mock.patch.object(
+        PartitionBuilder,
+        "_get_partition_key_filters",
+        return_value=[[["id < 2", "id >= 2"]] * 2],
+    ), mock.patch.object(
+        common_functions.data_validation, "DataValidation"
+    ) as validator:
+        validator.return_value.execute.return_value = result
+        with pytest.raises(AssertionError, match="null key"):
+            common_functions.partition_table_test(partition_num=2, expected_rows=2)
 
 
 def test_rows_per_partition_checks_file_limit_before_fetching_boundaries(
@@ -1085,14 +1123,15 @@ def test_store_yaml_partitions(module_under_test, tmp_path):
     # Create test partitions directory to store results
     folder_path = tmp_path / PARTITIONS_DIR
     folder_path.mkdir()
-    TABLE_PART_ARGS[TABLE_PART_ARGS.index("-cdir") + 1] = str(folder_path)
+    args = TABLE_PART_ARGS.copy()
+    args[args.index("-cdir") + 1] = str(folder_path)
 
     # Generate dummy YAML configs list
     config_manager = _generate_config_manager()
     config_managers = [config_manager]
 
     parser = cli_tools.configure_arg_parser()
-    mock_args = parser.parse_args(TABLE_PART_ARGS)
+    mock_args = parser.parse_args(args)
 
     # Dummy YAML configs list
     yaml_configs_list = YAML_CONFIGS_LIST
@@ -1107,6 +1146,9 @@ def test_store_yaml_partitions(module_under_test, tmp_path):
     assert len(partition_dir_contents) == math.ceil(PARTITION_NUM / PARTS_PER_FILE)
     assert "0000.yaml" in partition_dir_contents
     assert "0001.yaml" in partition_dir_contents
+    for entry in yaml_configs_list[0]["yaml_files"]:
+        path = folder_path / "test_table" / entry["target_file_name"]
+        assert yaml.safe_load(path.read_text()) == entry["yaml_config"]
 
 
 def test_create_partition_query_yaml(module_under_test):
@@ -1234,7 +1276,6 @@ def test_partition_row_builder_get_count_uses_pyarrow(mock_get_ibis_table):
     table = ibis.table([("id", "int64")], name="test_table")
     mock_get_ibis_table.return_value = table
     mock_client = mock.Mock()
-    mock_client.to_pyarrow.return_value = pa.table({"count": [42]})
     mock_client.execute.side_effect = AssertionError("execute() must not be called")
     mock_query_builder = mock.Mock()
     mock_query_builder.compile_filter_fields.return_value = []
@@ -1247,11 +1288,15 @@ def test_partition_row_builder_get_count_uses_pyarrow(mock_get_ibis_table):
         custom_query=None,
         query_builder=mock_query_builder,
     )
-    count = row_builder.get_count()
+    with mock.patch.object(
+        ibis.expr.types.Scalar, "to_pyarrow", autospec=True, return_value=pa.scalar(42)
+    ) as fetch_arrow:
+        count = row_builder.get_count()
 
     assert count == 42
     assert type(count) is int
-    mock_client.to_pyarrow.assert_called_once()
+    fetch_arrow.assert_called_once()
+    assert fetch_arrow.call_args.args[0].type() == dt.int64
     mock_client.execute.assert_not_called()
 
 
@@ -1279,7 +1324,7 @@ def test_get_partition_key_filters_large_decimals_pyarrow(
     mock_to_sql, mock_row_builder, _mock_validation_builder, module_under_test
 ):
     """Large finite decimals keep exact precision, no E+, and no trailing zeros."""
-    from third_party.ibis import ibis_teradata
+    ibis_teradata = pytest.importorskip("third_party.ibis.ibis_teradata")
 
     table = ibis.table([("id", dt.Decimal(39, 9))], name="test_table")
     compiler = ibis_teradata.Backend().compiler
@@ -1431,7 +1476,7 @@ def test_get_partition_key_filters_composite_pk_boundaries(
     mock_to_sql, mock_row_builder, _mock_validation_builder, module_under_test
 ):
     """Composite PK boundaries use < first[1], >= first[i] & < first[i+1], >= first[-1]."""
-    from third_party.ibis import ibis_teradata
+    ibis_teradata = pytest.importorskip("third_party.ibis.ibis_teradata")
 
     table = ibis.table([("k1", "string"), ("k2", "int64")], name="test_table")
     compiler = ibis_teradata.Backend().compiler
@@ -1495,6 +1540,81 @@ def _partition_builder_for_tables(monkeypatch, source, target, key_pairs, partit
     args = cli_tools.configure_arg_parser().parse_args(TABLE_PART_ARGS)
     args.partition_num = partitions
     return PartitionBuilder([config_manager], args)
+
+
+def test_mapped_composite_partitions_execute_in_configured_order(monkeypatch):
+    source = ibis.sqlite.connect(":memory:")
+    target = ibis.sqlite.connect(":memory:")
+    rows = pandas.DataFrame(
+        {
+            "z": [-1, -1, -1, -1, -1, 0],
+            "a": ["x", "x", "x", "y", "y", "x"],
+            "m": [-3, -1, 2, -1, 2, -3],
+            "row_id": range(6),
+        }
+    )
+    mapping = {"z": "b", "a": "c", "m": "a"}
+    source.create_table("items", obj=rows.iloc[::-1])
+    target.create_table("items", obj=rows.rename(columns=mapping))
+    builder = _partition_builder_for_tables(
+        monkeypatch, source.table("items"), target.table("items"), mapping.items(), 3
+    )
+    with mock.patch("data_validation.clients.is_sqlalchemy_backend", return_value=True):
+        [filters] = builder._get_partition_key_filters()
+    for client, predicates in zip((source, target), filters):
+        partitions = [
+            [
+                row[0]
+                for row in client.raw_sql(
+                    f"SELECT row_id FROM items WHERE {predicate} ORDER BY row_id"
+                ).fetchall()
+            ]
+            for predicate in predicates
+        ]
+        assert partitions == [[0, 1], [2, 3], [4, 5]]
+
+
+@pytest.mark.parametrize(
+    "raw, fixed_point, precision, scale",
+    [
+        (
+            "123456789012345678901234567890.123456789",
+            "123456789012345678901234567890.123456789",
+            39,
+            9,
+        ),
+        (
+            "123456789012345678901234567890.123456788",
+            "123456789012345678901234567890.123456788",
+            39,
+            9,
+        ),
+        ("1234567890123456789012345678901", "1234567890123456789012345678901", 31, 0),
+        ("1234567890123456789012345678902", "1234567890123456789012345678902", 31, 0),
+        ("123456789012345678901234567891", "123456789012345678901234567891", 30, 0),
+        (
+            "-123456789012345678901234567890.123456789",
+            "-123456789012345678901234567890.123456789",
+            39,
+            9,
+        ),
+        ("0.000000001", "0.000000001", 9, 9),
+        ("-0.000000001", "-0.000000001", 9, 9),
+        ("0", "0", 1, 0),
+        ("0.0000", "0", 1, 0),
+        ("1E+29", "100000000000000000000000000000", 30, 0),
+        ("1E-9", "0.000000001", 9, 9),
+        ("1234567890.1200", "1234567890.12", 12, 2),
+    ],
+)
+def test_partition_decimal_key_literal_is_exact(raw, fixed_point, precision, scale):
+    key = ibis.table({"id": dt.Decimal(76, 38)}).id
+    with decimal.localcontext() as context:
+        context.prec = 6
+        literal = PartitionBuilder._to_key_literal(key, Decimal(raw))
+
+    assert literal.type() == dt.Decimal(precision, scale)
+    assert format(literal.op().value, "f") == fixed_point
 
 
 def test_partition_filters_distinguish_adjacent_decimal_keys(monkeypatch):

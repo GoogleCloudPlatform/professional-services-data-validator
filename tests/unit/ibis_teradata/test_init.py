@@ -222,3 +222,25 @@ def test_partition_count_uses_arrow_scalar(
     query = backend.con.execute.call_args.args[0]
     assert "count(" in query.lower()
     assert query.startswith(backend.NO_LOCK_SQL) is use_access_lock
+
+
+@pytest.mark.skipif(not get_module_under_test(), reason="No Teradata driver")
+def test_inherited_execute_preserves_decimal_and_reuses_cursor(module_under_test):
+    import ibis
+    from decimal import Decimal
+
+    backend = module_under_test.Backend()
+    backend.con = mock.Mock()
+    backend.use_no_lock_tables = True
+    table = ibis.table({"id": "decimal(31, 0)"}, name="items")
+    key = Decimal("1234567890123456789012345678901")
+    cursor = backend.con.execute.return_value
+    cursor.fetchall.side_effect = [RuntimeError("fetch failed"), [(key,)], []]
+
+    with pytest.raises(RuntimeError, match="fetch failed"):
+        backend.execute(table)
+    assert backend.execute(table)["id"].tolist() == [key]
+    assert backend.execute(table).empty
+    for call in backend.con.execute.call_args_list:
+        assert call.args[0].count(backend.NO_LOCK_SQL) == 1
+    cursor.close.assert_not_called()
