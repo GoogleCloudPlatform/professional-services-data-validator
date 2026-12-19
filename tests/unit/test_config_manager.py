@@ -533,49 +533,53 @@ def test__get_comparison_max_col_length(module_under_test):
     ), f"Column name should contain ID 902: {new_identifier}"
 
 
-def test__is_high_precision_decimal(module_under_test):
+def test__key_column_needs_casting_to_string(module_under_test):
     config_manager = module_under_test.ConfigManager(
         SAMPLE_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
     )
 
-    # Both <= 18 digits (or integer types).
-    c1 = dt.Decimal(1, 0)
-    c2 = dt.Decimal(1, 0)
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Decimal(18, 0)
-    c2 = dt.Decimal(18, 0)
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Int32()
-    c2 = dt.Int32()
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Int64()
-    c2 = dt.Int64()
-    assert not config_manager._is_high_precision_decimal(c1, c2)
+    # Decimals are no longer cast to string, regardless of precision.
+    for c1, c2 in [
+        (dt.Decimal(10, 2), dt.Decimal(10, 2)),
+        (dt.Decimal(20, 0), dt.Decimal(20, 0)),
+        (dt.Decimal(38, 10), dt.Decimal(38, 10)),
+        (dt.Decimal(None, None), dt.Decimal(38, 0)),
+    ]:
+        assert config_manager._key_column_needs_casting_to_string(c1, c2) is None
 
-    # Either <= 18 digits (or integer) means not both high-precision decimals.
-    c1 = dt.Decimal(20, 0)
-    c2 = dt.Decimal(1, 0)
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Decimal(1, 0)
-    c2 = dt.Decimal(20, 0)
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Int64()
-    c2 = dt.Decimal(20, 0)
-    assert not config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Decimal(20, 0)
-    c2 = dt.Int64()
-    assert not config_manager._is_high_precision_decimal(c1, c2)
+    # Other non-binary key types are not cast.
+    assert (
+        config_manager._key_column_needs_casting_to_string(dt.Int64(), dt.Int64())
+        is None
+    )
+    assert (
+        config_manager._key_column_needs_casting_to_string(dt.String(), dt.String())
+        is None
+    )
 
-    # Both > 18 digits (or unconstrained precision).
-    c1 = dt.Decimal(20, 0)
-    c2 = dt.Decimal(20, 0)
-    assert config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Decimal(38, 10)
-    c2 = dt.Decimal(38, 10)
-    assert config_manager._is_high_precision_decimal(c1, c2)
-    c1 = dt.Decimal(None, None)
-    c2 = dt.Decimal(38, 0)
-    assert config_manager._is_high_precision_decimal(c1, c2)
+    # Binary on either side is cast to string.
+    assert (
+        config_manager._key_column_needs_casting_to_string(dt.Binary(), dt.Binary())
+        == "string"
+    )
+    assert (
+        config_manager._key_column_needs_casting_to_string(dt.Binary(), dt.String())
+        == "string"
+    )
+    assert (
+        config_manager._key_column_needs_casting_to_string(dt.String(), dt.Binary())
+        == "string"
+    )
+
+    # UUID on either side uses the UUID cast, even when the other side is binary.
+    assert (
+        config_manager._key_column_needs_casting_to_string(dt.UUID(), dt.Binary())
+        == consts.CONFIG_CAST_UUID_STRING
+    )
+    assert (
+        config_manager._key_column_needs_casting_to_string(dt.String(), dt.UUID())
+        == consts.CONFIG_CAST_UUID_STRING
+    )
 
 
 def test_build_dependent_aliases(module_under_test):
