@@ -17,6 +17,7 @@ from unittest import mock
 import ibis.expr.datatypes as dt
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.dialects import oracle
 
 from third_party.ibis.ibis_addon import api
 
@@ -211,8 +212,6 @@ class _FakeAlchemyBackend:
     dvt_handle_failed_column_type_inference()."""
 
     def __init__(self, metadata):
-        from sqlalchemy.dialects import oracle
-
         self._metadata_rows = metadata
         self.inspector = mock.Mock()
         self.con = mock.Mock(dialect=oracle.dialect())
@@ -236,7 +235,7 @@ def test_dvt_handle_failed_column_type_inference_unquoted():
     )
 
     table = api.dvt_handle_failed_column_type_inference(
-        backend, table, ["warranty_span"]
+        backend, table, frozenset({"warranty_span"})
     )
 
     assert [_.name for _ in table.columns] == ["id", "warranty_span"]
@@ -256,7 +255,7 @@ def test_dvt_handle_failed_column_type_inference_quoted_mixed_case():
     )
 
     table = api.dvt_handle_failed_column_type_inference(
-        backend, table, ["WarrantySpan"]
+        backend, table, frozenset({"WarrantySpan"})
     )
 
     assert [_.name for _ in table.columns] == ["MetricID", "WarrantySpan"]

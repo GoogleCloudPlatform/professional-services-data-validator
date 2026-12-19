@@ -150,9 +150,8 @@ def dvt_handle_failed_column_type_inference(
     # exactly as they are, e.g. "WarrantySpan". Match exactly first, then
     # case insensitively, and use the name as it is in table.c so that the
     # NullType column is replaced rather than a new column added alongside it.
-    nulltype_cols = set(nulltype_cols)
     nulltype_cols_lower = {c.lower(): c for c in nulltype_cols}
-    for colname, type in self._metadata(quoted_name):
+    for colname, dtype in self._metadata(quoted_name):
         if colname in nulltype_cols:
             table_colname = colname
         else:
@@ -163,8 +162,8 @@ def dvt_handle_failed_column_type_inference(
             table.append_column(
                 sa.Column(
                     table_colname,
-                    AlchemyType.from_ibis(type),
-                    nullable=type.nullable,
+                    AlchemyType.from_ibis(dtype),
+                    nullable=dtype.nullable,
                     quote=self.compiler.translator_class._quote_column_names,
                 ),
                 replace_existing=True,
