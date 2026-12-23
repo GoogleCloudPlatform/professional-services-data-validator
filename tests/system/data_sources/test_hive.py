@@ -330,6 +330,7 @@ def test_row_validation_binary_pk_to_bigquery():
     df = run_test_from_cli_args(args)
     binary_key_assertions(df)
 
+
 @mock.patch(
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
@@ -343,6 +344,7 @@ def test_row_validation_decimal_pk_to_bigquery():
         hash="*",
         primary_keys="col_dec_16_8",
     )
+
 
 @mock.patch(
     "data_validation.state_manager.StateManager.get_connection_config",
