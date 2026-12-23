@@ -559,10 +559,11 @@ def test_row_validation_binary_pk_to_bigquery():
 def test_row_validation_decimal_pk_to_bigquery():
     """Sybase to BigQuery dvt_decimals row validation.
     This is testing decimal primary key join columns.
-    """
+    Sybase does not have a SHA256 hash function therefore this test uses concat."""
+
     row_validation_test(
         tables="pso_data_validator.dvt_decimals",
-        hash="*",
+        concat="col_dec_16_8,id",
         primary_keys="col_dec_16_8",
     )
 
