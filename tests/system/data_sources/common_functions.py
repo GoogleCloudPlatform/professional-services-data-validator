@@ -833,7 +833,9 @@ def custom_query_validation_test(
 
     # Row validation parameters
     if validation_type == "row":
-        cli_arg_list.append(f"--primary-keys={'id' if primary_keys is None else primary_keys}")
+        cli_arg_list.append(
+            f"--primary-keys={'id' if primary_keys is None else primary_keys}"
+        )
 
         if comp_fields:
             cli_arg_list.append(f"--comparison-fields={comp_fields}")
