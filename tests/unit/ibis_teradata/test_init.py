@@ -184,3 +184,21 @@ def test_raw_column_metadata_quotes_identifiers(
     backend.con = mock.Mock()
     assert list(backend.raw_column_metadata(database=database, table=table)) == []
     assert mock_raw_sql.call_args.args[0] == f"SELECT TOP 1 * FROM {expected_source} t0"
+
+
+@pytest.mark.skipif(not get_module_under_test(), reason="No Teradata driver")
+def test_adapt_types_preserves_decimal_precision_and_scale(module_under_test):
+    """Test that _adapt_types preserves precision and scale for decimal columns."""
+    import ibis.expr.datatypes as dt
+
+    backend = module_under_test.Backend()
+    descr = [
+        ["id", int, None, 4, None, None, False],
+        ["col_dec_16_8", decimal.Decimal, None, 18, 16, 8, False],
+        ["col_dec_38_0", decimal.Decimal, None, 18, 38, 0, True],
+    ]
+    assert backend._adapt_types(descr) == {
+        "id": dt.int64,
+        "col_dec_16_8": dt.Decimal(16, 8),
+        "col_dec_38_0": dt.Decimal(38, 0),
+    }

@@ -805,6 +805,7 @@ def custom_query_validation_test(
     assert_df_not_empty=False,
     use_random_row=False,
     random_row_batch_size=None,
+    primary_keys: Optional[str] = "id",
 ):
     """Generic custom-query validation test.
 
@@ -832,7 +833,7 @@ def custom_query_validation_test(
 
     # Row validation parameters
     if validation_type == "row":
-        cli_arg_list.append("--primary-keys=id")
+        cli_arg_list.append(f"--primary-keys={'id' if primary_keys is None else primary_keys}")
 
         if comp_fields:
             cli_arg_list.append(f"--comparison-fields={comp_fields}")

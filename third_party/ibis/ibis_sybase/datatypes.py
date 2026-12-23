@@ -90,7 +90,9 @@ def type_from_result_set_info(
     if typ is None:
         raise NotImplementedError(f"Sybase type {type_name} is not supported")
 
-    if type_name == "decimal":
+    # sp_columns reports the type name ("decimal"/"numeric") but pyodbc's cursor.description
+    # reports the Python type (decimal.Decimal), precision and scale are valid for all three.
+    if type_name in ("decimal", decimal.Decimal):
         typ = partial(typ, precision=precision, scale=scale)
 
     return typ(nullable=bool(nullable))

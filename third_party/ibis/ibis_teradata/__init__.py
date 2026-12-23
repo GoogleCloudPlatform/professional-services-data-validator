@@ -180,7 +180,7 @@ class Backend(BaseSQLBackend):
             teradata_typename = col[1]
             typename = _teradatasql_to_ibis_type[teradata_typename]
 
-            if typename == "decimal":
+            if typename == dt.decimal:
                 precision, scale = col[4:6]
                 adapted_types.append(dt.Decimal(precision, scale))
             else:
