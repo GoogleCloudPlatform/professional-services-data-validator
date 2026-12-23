@@ -556,6 +556,21 @@ def test_row_validation_binary_pk_to_bigquery():
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
+def test_row_validation_decimal_pk_to_bigquery():
+    """Sybase to BigQuery dvt_decimals row validation.
+    This is testing decimal primary key join columns.
+    """
+    row_validation_test(
+        tables="pso_data_validator.dvt_decimals",
+        hash="*",
+        primary_keys="col_dec_16_8",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
 def test_row_validation_comp_fields_binary_values_to_bigquery():
     """dvt_binary row validation with comparison fields."""
     row_validation_test(
