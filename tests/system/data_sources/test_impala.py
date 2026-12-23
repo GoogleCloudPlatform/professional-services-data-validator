@@ -128,6 +128,7 @@ def test_generate_partitions_rows_per_partition(
     partition_table_test(
         rows_per_partition=rows_per_partition,
         expected_partition_sizes=expected_partition_sizes,
+        comparison="--concat=*",
     )
 
 
@@ -139,10 +140,12 @@ def test_generate_partitions(tmp_path: pathlib.Path):
     """Test generate partitions on Impala, first on table, then on custom query"""
     partition_table_test(
         expected_rows=32,
+        comparison="--concat=*",
     )
     partition_query_test(
         tmp_path,
         expected_rows=32,
+        comparison="--concat=*",
     )
 
 
