@@ -2,6 +2,30 @@
 
 ## Untagged
 
+## [8.12.0](https://github.com/GoogleCloudPlatform/professional-services-data-validator/compare/v8.11.0...v8.12.0) (2026-12-24)
+
+
+### Features
+
+* Add --continue-on-error option for multi-table validations ([#1933](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1933)) ([964b27c](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/964b27c275cb5e40f1cb4aaf398e57b212e0bd34))
+* Add UUID support for Spanner ([#1929](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1929)) ([bc88a72](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/bc88a72547f8ee2058c41937b24e7efbf9f2bdfa))
+* Allow partitioning by source row count ([#1911](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1911)) ([19322f6](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/19322f6cc34c8547661e028a748da7b2e7ef2bc3))
+* Update Combiner in DVT to use Pyarrow ([#1823](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1823)) ([ad2a352](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/ad2a3522846dbe47dc552259b2e909b5da42a5f6))
+
+
+### Bug Fixes
+
+* Decimal types can be primary keys for row validations ([#1955](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1955)) ([45de27b](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/45de27b97f706a61fa660fec9ace750f17bd3c83))
+* Do not cast decimal primary keys to string ([#1952](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1952)) ([949755f](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/949755fbbc80fa053748e4de1cbea290013a42dc))
+* Escape schema and table names when building metadata queries ([#1939](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1939)) ([59fdf07](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/59fdf07301b1ccd6b85ce1343a26b6e9a24dfe39))
+* Generate table partitions using PyArrow ([#1944](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1944)) ([0b0d72a](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/0b0d72aec0c0f67de53bca20d00d7094a2b2ddce))
+* Inline SQL Server cast format and style literals to reduce query parameters ([#1928](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1928)) ([cef5fc7](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/cef5fc71d761762a9234f37d480a36978abaac12))
+* Random row fails for large decimal primary keys ([#1927](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1927)) ([4476be3](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/4476be357778c0338212017b178cc74962e65448))
+* Replace NullType columns with quoted mixed case names on Oracle ([#1949](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1949)) ([c8d6601](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/c8d660149d581575ed90bdbbf047d1b240fc6ebc))
+* Spanner find tables fix for views ([#1919](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1919)) ([f66e6a4](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/f66e6a4a6971e637896503a1b1313fbcf5adf1f2))
+* Support ibm-db-sa 0.5.0 type reflection in the Db2 backend ([#1930](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1930)) ([eb5d0aa](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/eb5d0aa23bc3ae9c85e2c17c46841ab8f36b3c3c)), refs [#1921](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1921)
+* Update teradata backend to close connections correctly ([#1948](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1948)) ([fc8aabd](https://github.com/GoogleCloudPlatform/professional-services-data-validator/commit/fc8aabd66c02aaefa47a7aabfaf0d777c526e21b))
+
 ## [8.11.0](https://github.com/GoogleCloudPlatform/professional-services-data-validator/compare/v8.10.2...v8.11.0) (2026-12-01)
 
 
