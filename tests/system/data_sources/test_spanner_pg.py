@@ -20,7 +20,6 @@ the GoogleSQL Spanner test tables under the pso_data_validator schema.
 
 import json
 import os
-import pathlib
 from unittest import mock
 
 import pytest
@@ -41,11 +40,11 @@ from tests.system.data_sources.common_functions import (
     connections_add_test,
     custom_query_validation_test,
     find_tables_test,
-    generate_and_run_table_partitions_test,
     id_column_query_row_validation_test,
     id_column_row_validation_test,
     id_type_test_assertions,
     null_not_null_assertions,
+    partition_table_test,
     raw_query_test,
     row_validation_many_columns_test,
     row_validation_test,
@@ -851,16 +850,18 @@ def test_custom_query_row_validation_many_columns():
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
-def test_generate_and_run_partitions(tmp_path: pathlib.Path):
+def test_generate_and_run_partitions():
     """Test generate and execute partition configs with Spanner PostgreSQL as the target.
 
     Spanner PostgreSQL does not support ROW_NUMBER(), which generate-table-partitions
     runs on the source connection, so BigQuery is the source.
     """
-    generate_and_run_table_partitions_test(
-        tmp_path,
+    partition_table_test(
         sc="bq-conn",
         tc="mock-conn",
+        partition_num=2,
+        filters=None,
+        expected_rows=32,
     )
 
 
