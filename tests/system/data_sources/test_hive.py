@@ -325,6 +325,36 @@ def test_row_validation_binary_pk_to_bigquery():
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
+def test_row_validation_decimal_pk_to_bigquery():
+    """Hive to BigQuery dvt_decimals row validation.
+    This is testing decimal primary key join columns.
+    """
+    row_validation_test(
+        tables="pso_data_validator.dvt_decimals",
+        hash="*",
+        primary_keys="col_dec_16_8",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_custom_query_row_validation_decimal_pk_to_bigquery():
+    """Teradata to BigQuery dvt_decimals testing decimal primary key custom-query row validation"""
+    custom_query_validation_test(
+        validation_type="row",
+        source_query="select * from pso_data_validator.dvt_decimals",
+        target_query="select * from pso_data_validator.dvt_decimals",
+        hash="*",
+        primary_keys="col_dec_16_8",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
 def test_row_validation_pangrams_to_bigquery():
     """Hive to BigQuery dvt_pangrams row validation.
     This is testing comparisons across a wider set of characters than standard test data.
