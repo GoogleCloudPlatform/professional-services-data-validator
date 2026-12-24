@@ -66,10 +66,11 @@ def test_maybe_add_random_sort_teradata_spanner():
     assert result == mock_table_limited
 
 
+@pytest.mark.parametrize("client_name", ["bigquery", "spanner_postgres"])
 @mock.patch("ibis.random")
-def test_maybe_add_random_sort_supported(mock_random):
+def test_maybe_add_random_sort_supported(mock_random, client_name):
     mock_client = mock.MagicMock()
-    mock_client.name = "bigquery"
+    mock_client.name = client_name
 
     mock_random_expr = mock.MagicMock()
     mock_random.return_value = mock_random_expr
