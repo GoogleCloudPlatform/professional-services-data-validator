@@ -22,7 +22,6 @@ leak into Spanner PostgreSQL compilation.
 
 import datetime
 
-import ibis.expr.datatypes as dt
 import ibis.expr.operations as ops
 from ibis.backends.base.sql.alchemy import fixed_arity
 from ibis.backends.base.sql.alchemy.registry import (
@@ -87,13 +86,7 @@ def _standard_dev(t, op):
     NUMERIC intermediates avoids catastrophic cancellation on large constants,
     and the CASE guard preserves NULL when count <= 1 (sample) or 0 (pop).
     """
-    arg = op.arg
-    if arg.dtype.is_boolean():
-        arg = ops.Cast(arg, to=dt.int32)
-    if op.where is not None:
-        arg = ops.IfElse(op.where, arg, None)
-
-    sa_arg = t.translate(arg)
+    sa_arg = t.translate(op.arg)
     n = sa.func.count(sa.cast(sa_arg, sa.TEXT))
     x_num = sa.cast(sa_arg, sa.NUMERIC)
     sum_x = sa.func.sum(x_num)

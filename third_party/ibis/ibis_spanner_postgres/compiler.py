@@ -63,7 +63,9 @@ class _SpannerPostgresTableSetFormatter(_AlchemyTableSetFormatter):
             alias = ctx.get_ref(orig_op)
             translator = ctx.compiler.translator_class(op, ctx)
             columns = translator._schema_to_sqlalchemy_columns(op.schema)
-            result = _VerbatimTextClause(op.query).columns(*columns)
+            # The newline stops a trailing -- comment in the query from commenting out
+            # the closing parenthesis when the query is wrapped as a subquery.
+            result = _VerbatimTextClause(op.query + "\n").columns(*columns)
             if isinstance(op, ops.SQLStringView):
                 result = result.cte(op.name)
             result = alias if hasattr(alias, "name") else result.alias(alias)

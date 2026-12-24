@@ -301,8 +301,9 @@ class SpannerPostgresBackend(BaseAlchemyBackend):
         )
 
     def _get_schema_using_query(self, query: str) -> sch.Schema:
+        # The newline stops a trailing -- comment from commenting out ") AS t0".
         return schema_from_query(
-            self.database_name, f"SELECT * FROM ({query}) AS t0 LIMIT 0"
+            self.database_name, f"SELECT * FROM ({query}\n) AS t0 LIMIT 0"
         )
 
     def _metadata(self, query: str):

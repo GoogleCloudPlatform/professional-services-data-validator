@@ -318,11 +318,30 @@ def test_sql_and_get_schema_using_query():
     tbl = backend.sql("SELECT id, label FROM public.dvt_core_types")
 
     assert seen == [
-        "SELECT * FROM (SELECT id, label FROM public.dvt_core_types) AS t0 LIMIT 0"
+        "SELECT * FROM (SELECT id, label FROM public.dvt_core_types\n) AS t0 LIMIT 0"
     ]
     assert dict(tbl.schema().items()) == {"id": dt.int64, "label": dt.string}
     compiled = backend.compile(tbl.select(["id"]))
-    assert "FROM (SELECT id, label FROM public.dvt_core_types) AS t0" in compiled
+    assert "FROM (SELECT id, label FROM public.dvt_core_types\n) AS t0" in compiled
+
+
+def test_sql_with_trailing_line_comment():
+    """A trailing -- comment must not comment out the closing parenthesis.
+
+    DVT strips trailing newlines from custom queries before they reach the backend.
+    """
+    query = "SELECT id FROM public.t -- trailing comment"
+    seen = []
+
+    def handler(sql, params, ptypes, snap):
+        seen.append(sql)
+        return _FakeResult([_field("id", TypeCode.INT64)], [], snap)
+
+    backend, _, _ = _connected_backend(handler)
+    tbl = backend.sql(query)
+
+    assert seen == [f"SELECT * FROM ({query}\n) AS t0 LIMIT 0"]
+    assert f"FROM ({query}\n) AS t0" in backend.compile(tbl.select(["id"]))
 
 
 @pytest.mark.parametrize(
@@ -339,9 +358,9 @@ def test_sql_emits_verbatim_without_bindparam_or_escape_corruption(query):
     backend, _, _ = _connected_backend()
     tbl = backend.sql(query, schema={"id": "int64"})
 
-    assert backend.compile(tbl) == query
+    assert backend.compile(tbl) == query + "\n"
     compiled_subquery = backend.compile(tbl.select(["id"]))
-    assert f"FROM ({query}) AS t0" in compiled_subquery
+    assert f"FROM ({query}\n) AS t0" in compiled_subquery
     assert "NULL" not in compiled_subquery
 
 
