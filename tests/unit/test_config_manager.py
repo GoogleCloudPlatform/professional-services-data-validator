@@ -211,6 +211,11 @@ def module_under_test():
     return config_manager
 
 
+def _warnings(caplog):
+    """Return captured warning messages regardless of the root logger level."""
+    return [_.getMessage() for _ in caplog.records if _.levelname == "WARNING"]
+
+
 def test_import(module_under_test):
     """Test import cleanly"""
     assert module_under_test is not None
@@ -373,6 +378,41 @@ def test_build_config_aggregates_no_match(module_under_test):
         "sum", ["a"], False, ["float64"]
     )
     assert not aggregate_configs
+
+
+@pytest.mark.parametrize(
+    "columns,exclude_cols,expected_columns,expected_warnings",
+    [
+        (
+            ["a", "Nope", "nope"],
+            False,
+            ["a"],
+            ["Skipping count on nope as column is not present in source table"],
+        ),
+        (["A", "b"], False, ["a", "b"], []),
+        (None, False, ["a", "b", "c", "d"], []),
+        (["a", "nope"], True, ["b", "c", "d"], []),
+    ],
+)
+def test_build_config_aggregates_missing_column_warning(
+    module_under_test,
+    caplog,
+    columns,
+    exclude_cols,
+    expected_columns,
+    expected_warnings,
+):
+    """Requested columns that do not exist are skipped with a warning."""
+    config_manager = module_under_test.ConfigManager(
+        copy.copy(SAMPLE_CONFIG), MockIbisClient(), MockIbisClient(), verbose=False
+    )
+    aggregate_configs = config_manager.build_config_column_aggregates(
+        "count", columns, exclude_cols, None
+    )
+    assert [
+        _[consts.CONFIG_SOURCE_COLUMN] for _ in aggregate_configs
+    ] == expected_columns
+    assert _warnings(caplog) == expected_warnings
 
 
 def test_build_config_aggregates_float32_cast_to_float64(module_under_test):
@@ -582,6 +622,24 @@ def test_build_dependent_aliases(module_under_test):
     ]
 
 
+def test_build_dependent_aliases_missing_column_warning(module_under_test, caplog):
+    """Requested columns that do not exist are ignored with a warning."""
+    config_manager = module_under_test.ConfigManager(
+        SAMPLE_ROW_CONFIG_DEP_ALIASES, MockIbisClient(), MockIbisClient(), verbose=False
+    )
+
+    expected_aliases = config_manager.build_dependent_aliases("hash", ["A"])
+    config_manager.build_dependent_aliases("hash", None)
+    assert _warnings(caplog) == []
+
+    dependent_aliases = config_manager.build_dependent_aliases("hash", ["a", "nope"])
+    assert dependent_aliases == expected_aliases
+    assert _warnings(caplog) == [
+        "Requested column nope is not present in source table",
+        "Requested column nope is not present in target table",
+    ]
+
+
 def test_get_correct_run_id(module_under_test):
     config_manager = module_under_test.ConfigManager(
         SAMPLE_ROW_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
@@ -600,7 +658,7 @@ def test_get_none_run_id(module_under_test):
     "data_validation.config_manager.ConfigManager.get_source_ibis_calculated_table",
     new=lambda x: MockIbisTable(),
 )
-def test_build_comp_fields(module_under_test):
+def test_build_comp_fields(module_under_test, caplog):
     config_manager = module_under_test.ConfigManager(
         SAMPLE_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
     )
@@ -612,25 +670,25 @@ def test_build_comp_fields(module_under_test):
     # Column "e" does not exists and therefore should not be in the list, even though
     # it was requested.
     assert comparison_fields == {"a": "a", "c": "c"}
+    assert _warnings(caplog) == ["Requested column e is not present in source table"]
 
 
 @mock.patch(
     "data_validation.config_manager.ConfigManager.get_source_ibis_calculated_table",
     new=lambda x: MockIbisTable(),
 )
-def test_build_comp_fields_exclude_columns(module_under_test):
+def test_build_comp_fields_exclude_columns(module_under_test, caplog):
     config_manager = module_under_test.ConfigManager(
         SAMPLE_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
     )
 
     comparison_fields = config_manager.build_comp_fields(
-        [
-            "a",
-        ],
+        ["a", "e"],
         True,
     )
     # Column "a" was excluded and therefore should not be in the list.
     assert comparison_fields == {"b": "b", "c": "c", "d": "d"}
+    assert _warnings(caplog) == []
 
 
 @pytest.mark.parametrize(
