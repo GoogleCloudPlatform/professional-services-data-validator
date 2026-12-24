@@ -16,10 +16,13 @@ import os
 from unittest import mock
 
 import ibis
+
 import pytest
 
 from data_validation import cli_tools, clients, consts
 from tests.system.data_sources.common_functions import (
+    DVT_LARGE_DECIMAL_IDS,
+    partition_table_test,
     DVT_CORE_TYPES_COLUMNS,
     DVT_TRICKY_DATES_COLUMNS,
     binary_key_assertions,
@@ -836,3 +839,17 @@ def test_db2_zos_expressions():
     sa_select_coalesce = expr_coalesce.compile()
     sql_coalesce = str(sa_select_coalesce.compile(dialect=client.con.dialect)).lower()
     assert "coalesce(t0.col_string, 'default')" in sql_coalesce
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_generate_partitions_large_decimal_keys():
+    partition_table_test(
+        tables="pso_data_validator.dvt_large_decimals",
+        pk="id",
+        filters=None,
+        comparison="--comparison-fields=col_data",
+        expected_ids=DVT_LARGE_DECIMAL_IDS,
+    )
