@@ -209,6 +209,7 @@ def test_adapt_types_preserves_decimal_precision_and_scale(module_under_test):
     }
 
 
+@pytest.mark.skipif(not get_module_under_test(), reason="No Teradata driver")
 @pytest.mark.parametrize("count, use_access_lock", [(0, False), (2**40, True)])
 def test_partition_count_uses_arrow_scalar(
     module_under_test, monkeypatch, count, use_access_lock
