@@ -614,12 +614,17 @@ def test_csv_header_once_per_validation_batch(ibis_pandas, fs, capsys):
     failing = ConfigManager(config)
     args = argparse.Namespace(dry_run=False, verbose=False)
 
+    # Filtering out every result must leave exactly one header.
+    validation_runner.run_validations(args, [matching, matching])
+    [header] = csv.reader(io.StringIO(capsys.readouterr().out))
+    status = header.index(consts.VALIDATION_STATUS)
+
     # A new command must start with its own header, even after a filtered result.
     for _ in range(2):
         validation_runner.run_validations(args, [matching, failing, failing])
         rows = list(csv.reader(io.StringIO(capsys.readouterr().out)))
         assert len(rows) == 3
-        status = rows[0].index(consts.VALIDATION_STATUS)
+        assert rows[0] == header
         assert [row[status] for row in rows[1:]] == ["fail", "fail"]
 
 
