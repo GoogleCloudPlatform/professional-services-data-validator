@@ -232,10 +232,18 @@ def sa_format_mean(translator, op):
 
     Casts integer inputs to FLOAT to prevent integer truncation. Leaves other
     types unchanged to preserve precision (e.g., Decimals).
+
+    AVG(money) returns money, which has only 4 decimal places, so decimals that may
+    be money or smallmoney columns are also cast to FLOAT.
     """
     arg = translator.translate(op.arg)
+    dtype = op.arg.dtype
+    maybe_money = dtype.is_decimal() and (dtype.precision, dtype.scale) in (
+        (19, 4),
+        (10, 4),
+    )
 
-    if op.arg.output_dtype.is_integer():
+    if dtype.is_integer() or maybe_money:
         return sa.func.avg(sa.cast(arg, sa.FLOAT))
     return sa.func.avg(arg)
 
