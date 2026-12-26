@@ -16,10 +16,13 @@ import os
 from unittest import mock
 
 import ibis
+
 import pytest
 
 from data_validation import cli_tools, clients, consts
 from tests.system.data_sources.common_functions import (
+    DVT_LARGE_DECIMAL_IDS,
+    partition_table_test,
     DVT_CORE_TYPES_COLUMNS,
     DVT_TRICKY_DATES_COLUMNS,
     binary_key_assertions,
@@ -496,6 +499,36 @@ def test_row_validation_binary_pk_to_bigquery():
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
+def test_row_validation_decimal_pk_to_bigquery():
+    """Db2 to BigQuery dvt_decimals row validation.
+    This is testing decimal primary key join columns.
+    """
+    row_validation_test(
+        tables="pso_data_validator.dvt_decimals",
+        hash="*",
+        primary_keys="col_dec_16_8",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_custom_query_row_validation_decimal_pk_to_bigquery():
+    """Teradata to BigQuery dvt_decimals testing decimal primary key custom-query row validation"""
+    custom_query_validation_test(
+        validation_type="row",
+        source_query="select * from pso_data_validator.dvt_decimals",
+        target_query="select * from pso_data_validator.dvt_decimals",
+        hash="*",
+        primary_keys="col_dec_16_8",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
 def test_row_validation_comp_fields_binary_values_to_bigquery():
     """dvt_binary row validation with comparison fields."""
     row_validation_test(
@@ -806,3 +839,17 @@ def test_db2_zos_expressions():
     sa_select_coalesce = expr_coalesce.compile()
     sql_coalesce = str(sa_select_coalesce.compile(dialect=client.con.dialect)).lower()
     assert "coalesce(t0.col_string, 'default')" in sql_coalesce
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_generate_partitions_large_decimal_keys():
+    partition_table_test(
+        tables="pso_data_validator.dvt_large_decimals",
+        pk="id",
+        filters=None,
+        comparison="--comparison-fields=col_data",
+        expected_ids=DVT_LARGE_DECIMAL_IDS,
+    )
