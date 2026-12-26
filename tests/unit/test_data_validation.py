@@ -12,8 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import argparse
+import csv
 from datetime import datetime, timedelta, timezone
 import decimal
+import io
 import json
 import logging
 import random
@@ -29,7 +32,8 @@ import pytest
 # Import tabulate here because it is lazily loaded which fails when fakefs is in play.
 import tabulate  # noqa: F401
 
-from data_validation import consts, metadata
+from data_validation import consts, metadata, validation_runner
+from data_validation.config_manager import ConfigManager
 from data_validation.result_handlers.bigquery import BQRH_NO_WRITE_MESSAGE
 
 SOURCE_TABLE_FILE_PATH = "source_table_data.json"
@@ -595,6 +599,52 @@ def test_status_fail_validation(module_under_test, fs):
 
     assert col_a_pct_threshold == 0.0
     assert col_a_status == consts.VALIDATION_STATUS_FAIL
+
+
+def test_csv_header_once_per_validation_batch(ibis_pandas, fs, capsys):
+    _create_table_file(SOURCE_TABLE_FILE_PATH, JSON_DATA)
+    _create_table_file(TARGET_TABLE_FILE_PATH, JSON_COLA_ZERO_DATA)
+    config = {
+        **SAMPLE_CONFIG,
+        consts.CONFIG_AGGREGATES: SAMPLE_CONFIG[consts.CONFIG_AGGREGATES][:1],
+        consts.CONFIG_FORMAT: consts.FORMAT_TYPE_CSV,
+        consts.CONFIG_FILTER_STATUS: [consts.VALIDATION_STATUS_FAIL],
+    }
+    matching = ConfigManager({**config, consts.CONFIG_TARGET_CONN: SOURCE_CONN_CONFIG})
+    failing = ConfigManager(config)
+    args = argparse.Namespace(dry_run=False, verbose=False)
+
+    # Filtering out every result must leave exactly one header.
+    validation_runner.run_validations(args, [matching, matching])
+    [header] = csv.reader(io.StringIO(capsys.readouterr().out))
+    status = header.index(consts.VALIDATION_STATUS)
+
+    # A new command must start with its own header, even after a filtered result.
+    for _ in range(2):
+        validation_runner.run_validations(args, [matching, failing, failing])
+        rows = list(csv.reader(io.StringIO(capsys.readouterr().out)))
+        assert len(rows) == 3
+        assert rows[0] == header
+        assert [row[status] for row in rows[1:]] == ["fail", "fail"]
+
+
+@pytest.mark.parametrize(
+    "concurrency, formats",
+    [(1, ["csv", "json", "csv"]), (2, ["csv", "csv"])],
+)
+def test_separate_csv_reports_keep_their_headers(
+    ibis_pandas, fs, capsys, concurrency, formats
+):
+    _create_table_file(SOURCE_TABLE_FILE_PATH, JSON_DATA)
+    _create_table_file(TARGET_TABLE_FILE_PATH, JSON_DATA)
+    managers = [
+        ConfigManager({**SAMPLE_CONFIG, consts.CONFIG_FORMAT: fmt}) for fmt in formats
+    ]
+    args = argparse.Namespace(dry_run=False, verbose=False, concurrency=concurrency)
+
+    validation_runner.run_validations(args, managers)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines.count(lines[0]) == 2
 
 
 def test_threshold_equals_diff(module_under_test, fs):

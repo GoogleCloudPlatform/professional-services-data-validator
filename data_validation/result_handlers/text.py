@@ -34,6 +34,27 @@ def filter_validation_status(status_list, result_df: "DataFrame"):
     return result_df[result_df.validation_status.isin(status_list)]
 
 
+def _format_csv(result_df: "DataFrame", header: bool = True) -> str:
+    return result_df.to_csv(index=False, header=header, lineterminator="\n")
+
+
+class CsvOutput:
+    """Write one header for successive validation results with the same columns."""
+
+    def __init__(self):
+        self._columns = None
+
+    def write(self, result_df: "DataFrame") -> None:
+        columns = tuple(result_df.columns)
+        header = columns != self._columns
+        if not header and result_df.empty:
+            return
+
+        # print_output adds its own newline after the last CSV record.
+        util.print_output(_format_csv(result_df, header=header).removesuffix("\n"))
+        self._columns = columns
+
+
 def get_formatted(
     result_df: "DataFrame",
     format: str = consts.FORMAT_TYPE_TABLE,
@@ -44,7 +65,7 @@ def get_formatted(
     if format == consts.FORMAT_TYPE_TEXT:
         return result_df.drop(cols_filter_list, axis=1).to_string(index=False)
     elif format == consts.FORMAT_TYPE_CSV:
-        return result_df.to_csv(index=False, lineterminator="\n")
+        return _format_csv(result_df)
     elif format == consts.FORMAT_TYPE_JSON:
         return result_df.to_json(orient="index")
     else:
@@ -60,6 +81,7 @@ class TextResultHandler(object):
         self.format = format
         self.cols_filter_list = cols_filter_list
         self.status_list = status_list
+        self.csv_output = None
 
     def _get_formatted(self, result_df):
         return get_formatted(result_df, self.format, self.cols_filter_list)
@@ -72,7 +94,10 @@ class TextResultHandler(object):
         if self.status_list is not None:
             result_df = filter_validation_status(self.status_list, result_df)
 
-        util.print_output(self._get_formatted(result_df))
+        if self.format == consts.FORMAT_TYPE_CSV and self.csv_output is not None:
+            self.csv_output.write(result_df)
+        else:
+            util.print_output(self._get_formatted(result_df))
 
         if self.format not in consts.FORMAT_TYPES:
             error_msg = (
