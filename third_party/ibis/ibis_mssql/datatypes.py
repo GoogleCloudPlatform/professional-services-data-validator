@@ -12,13 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from functools import partial
+
 import ibis.expr.datatypes as dt
-from ibis.backends.mssql.datatypes import _to_mssql_types, MSSQLType
+from ibis.backends.mssql.datatypes import (
+    _from_mssql_typenames,
+    _from_mssql_types,
+    _to_mssql_types,
+    MSSQLType,
+)
 from sqlalchemy.dialects import mssql
 
 # Needs to be VARCHAR instead of NVARCHAR for Hash function
 _to_mssql_types[dt.String] = mssql.VARCHAR
 _to_mssql_types[dt.Float64] = mssql.FLOAT
+
+# Ibis maps money types to integers, for both table columns and custom queries.
+_money = partial(dt.Decimal, 19, 4)
+_smallmoney = partial(dt.Decimal, 10, 4)
+_from_mssql_types.update({mssql.MONEY: _money, mssql.SMALLMONEY: _smallmoney})
+_from_mssql_typenames.update({"MONEY": _money, "SMALLMONEY": _smallmoney})
 
 _original_to_ibis = MSSQLType.to_ibis
 

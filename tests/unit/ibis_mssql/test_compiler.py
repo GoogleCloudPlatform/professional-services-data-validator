@@ -93,6 +93,20 @@ def _compile_sql(expr) -> str:
     return str(_compile(expr))
 
 
+@pytest.mark.parametrize(
+    "data_type,expected",
+    [
+        # Decimals that may be money and smallmoney columns.
+        ("decimal(19, 4)", "avg(CAST(t0.c AS FLOAT))"),
+        ("decimal(10, 4)", "avg(CAST(t0.c AS FLOAT))"),
+        ("decimal(10, 2)", "avg(t0.c)"),
+    ],
+)
+def test_mean_casts_money_to_float(data_type, expected):
+    """AVG(money) returns money, which has only 4 decimal places."""
+    assert expected in _compile_sql(ibis.table({"c": data_type}, name="t").c.mean())
+
+
 def test_fillna_inlines_literal():
     sql = _compile_sql(TABLE.s.fillna("DEFAULT_REPLACEMENT_STRING").name("ifnull_s"))
 
