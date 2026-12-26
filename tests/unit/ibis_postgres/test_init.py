@@ -167,3 +167,17 @@ def test_metadata_table_name(mock_begin, module_under_test):
     list(backend._metadata('"MySchema"."MyTable"'))
     executed_sql = [_.args[0] for _ in mock_execute.call_args_list if _.args]
     assert executed_sql[0] == 'SELECT * FROM "MySchema"."MyTable" t0 LIMIT 0'
+
+
+@mock.patch("third_party.ibis.ibis_postgres.client.PostgresBackend.begin")
+def test_metadata_character_without_length(mock_begin, module_under_test):
+    """Test that bpchar, a character column with no length, is a string like char(n) is."""
+    mock_execute = mock_begin().__enter__().exec_driver_sql
+    mock_execute().cursor.description = []
+    mock_execute().__iter__.return_value = iter(
+        [("col_bpchar", "bpchar"), ("col_char_2", "character(2)")]
+    )
+    backend = module_under_test.PostgresBackend()
+    schema = backend._get_schema_using_query("SELECT * FROM dvt_core_types")
+    assert schema["col_bpchar"].is_string()
+    assert schema["col_bpchar"] == schema["col_char_2"]
