@@ -611,8 +611,12 @@ class ConfigManager(object):
         """
         source_table = self.get_source_ibis_calculated_table()
         target_table = self.get_target_ibis_calculated_table()
-        source_table_schema = {k: v for k, v in source_table.schema().items()}
-        target_table_schema = {k: v for k, v in target_table.schema().items()}
+        source_table_schema = {
+            k.casefold(): v for k, v in source_table.schema().items()
+        }
+        target_table_schema = {
+            k.casefold(): v for k, v in target_table.schema().items()
+        }
         casefold_source_columns = {x.casefold(): str(x) for x in source_table.columns}
         casefold_target_columns = {x.casefold(): str(x) for x in target_table.columns}
 
@@ -662,14 +666,12 @@ class ConfigManager(object):
     def _comp_field_cast(
         self, source_table_schema: dict, target_table_schema: dict, field: str
     ) -> str:
-        # We check below if the field exists because sometimes it is a computed name
+        # The schemas are keyed on casefolded column names because the source and target
+        # can store the name in different cases, e.g. "is_active" and "IS_ACTIVE".
+        # We use get() below because sometimes the field is a computed name
         # like "concat__all" which is not in the real table.
-        source_type = (
-            source_table_schema[field] if field in source_table_schema else None
-        )
-        target_type = (
-            target_table_schema[field] if field in target_table_schema else None
-        )
+        source_type = source_table_schema.get(field.casefold())
+        target_type = target_table_schema.get(field.casefold())
         if self._is_bool(source_type, target_type):
             return "bool"
         elif self._is_uuid(source_type, target_type):
@@ -815,8 +817,12 @@ class ConfigManager(object):
         field_configs = []
         source_table = self.get_source_ibis_calculated_table()
         target_table = self.get_target_ibis_calculated_table()
-        source_table_schema = {k: v for k, v in source_table.schema().items()}
-        target_table_schema = {k: v for k, v in target_table.schema().items()}
+        source_table_schema = {
+            k.casefold(): v for k, v in source_table.schema().items()
+        }
+        target_table_schema = {
+            k.casefold(): v for k, v in target_table.schema().items()
+        }
         casefold_source_columns = {x.casefold(): str(x) for x in source_table.columns}
         casefold_target_columns = {x.casefold(): str(x) for x in target_table.columns}
 

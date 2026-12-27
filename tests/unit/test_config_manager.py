@@ -596,6 +596,57 @@ def test_get_none_run_id(module_under_test):
     assert config_manager.run_id is None
 
 
+def _config_manager_for_tables(module_under_test, source, target):
+    config_manager = module_under_test.ConfigManager(
+        copy.deepcopy(SAMPLE_CONFIG), MockIbisClient(), MockIbisClient(), verbose=False
+    )
+    config_manager.get_source_ibis_calculated_table = lambda: source
+    config_manager.get_target_ibis_calculated_table = lambda: target
+    return config_manager
+
+
+@pytest.mark.parametrize(
+    "source_column,target_column,expected_cast",
+    [
+        (("flag", "int64"), ("flag", "boolean"), "bool"),
+        (("Flag", "int64"), ("Flag", "boolean"), "bool"),
+        (("flag", "string"), ("FLAG", "boolean"), "bool"),
+        (("FLAG", "uuid"), ("flag", "string"), consts.CONFIG_CAST_UUID_STRING),
+        (("Flag", "int64"), ("Flag", "string"), None),
+    ],
+)
+def test_build_config_comparison_fields_cast(
+    module_under_test, source_column, target_column, expected_cast
+):
+    """The cast for BOOLEAN and UUID columns must not depend on the column name case."""
+    config_manager = _config_manager_for_tables(
+        module_under_test,
+        ibis.table([source_column], name="s"),
+        ibis.table([target_column], name="t"),
+    )
+    assert config_manager.build_config_comparison_fields(["flag"]) == [
+        {
+            consts.CONFIG_SOURCE_COLUMN: source_column[0],
+            consts.CONFIG_TARGET_COLUMN: target_column[0],
+            consts.CONFIG_FIELD_ALIAS: "flag",
+            consts.CONFIG_CAST: expected_cast,
+        }
+    ]
+
+
+def test_add_rstrip_to_comp_fields_mixed_case(module_under_test):
+    """A BOOLEAN hiding in a string must not get an rstrip when its name is mixed case."""
+    config_manager = _config_manager_for_tables(
+        module_under_test,
+        ibis.table([("Flag", "string"), ("Name", "string")], name="s"),
+        ibis.table([("Flag", "boolean"), ("Name", "string")], name="t"),
+    )
+    assert config_manager.add_rstrip_to_comp_fields(["flag", "name"]) == [
+        "flag",
+        "rstrip__name",
+    ]
+
+
 @mock.patch(
     "data_validation.config_manager.ConfigManager.get_source_ibis_calculated_table",
     new=lambda x: MockIbisTable(),
