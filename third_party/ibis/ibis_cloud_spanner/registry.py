@@ -36,7 +36,8 @@ def _compiles_strftime(translator, op):
     arg = op.arg
     format_str = op.format_str
     arg_type = arg.dtype
-    strftime_format_func_name = STRFTIME_FORMAT_FUNCTIONS[arg_type]
+    # NOT NULL columns have a different Ibis type, ignore nullability in the lookup.
+    strftime_format_func_name = STRFTIME_FORMAT_FUNCTIONS[arg_type.copy(nullable=True)]
     fmt_string = translator.translate(format_str)
     # Deal with issue 1181 due a GoogleSQL bug with dates before 1000 CE affects both date and timestamp types
     if format_str.value.startswith("%Y"):
