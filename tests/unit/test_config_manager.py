@@ -966,3 +966,14 @@ def test_auto_list_primary_keys(module_under_test, source_pks, target_pks, expec
         SAMPLE_ROW_CONFIG, source_client, target_client, verbose=False
     )
     assert config_manager.auto_list_primary_keys() == expected
+
+
+def test_append_allow_list_missing_file(module_under_test):
+    config_manager = module_under_test.ConfigManager(
+        SAMPLE_ROW_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
+    )
+    with mock.patch.object(
+        module_under_test.gcs_helper, "read_file", side_effect=FileNotFoundError
+    ):
+        with pytest.raises(ValueError, match="allow-list-file: missing.yaml"):
+            config_manager.append_allow_list(None, "missing.yaml")

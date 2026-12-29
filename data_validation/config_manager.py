@@ -446,7 +446,7 @@ class ConfigManager(object):
                 allow_list_yaml = gcs_helper.read_file(allow_list_file)
             except FileNotFoundError as e:
                 raise ValueError(
-                    "Cannot locate --allow-list-file: {allow_list_file}"
+                    f"Cannot locate --allow-list-file: {allow_list_file}"
                 ) from e
             allow_list_dict = yaml.safe_load(allow_list_yaml)
             full_allow_list.append(
