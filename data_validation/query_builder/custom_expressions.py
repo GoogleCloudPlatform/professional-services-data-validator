@@ -49,8 +49,6 @@ NUMERIC_METHODS = (
     "ceil",
     "floor",
     "sign",
-    "nullifzero",
-    "zeroifnull",
 )
 DATE_METHODS = ("strftime", "truncate", "year", "month", "day", "epoch_seconds")
 TIME_METHODS = ("strftime", "truncate", "hour", "minute", "second")

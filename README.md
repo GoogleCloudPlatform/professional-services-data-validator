@@ -941,7 +941,7 @@ Only the methods below are supported, any other `ibis_expr` value is rejected:
 | Class | Methods |
 |---|---|
 | `StringValue` | `replace`, `re_replace`, `re_extract`, `substr`, `left`, `right`, `upper`, `lower`, `capitalize`, `strip`, `lstrip`, `rstrip`, `lpad`, `rpad`, `reverse`, `length` |
-| `NumericValue`, `IntegerValue`, `FloatingValue`, `DecimalValue` | `round`, `abs`, `ceil`, `floor`, `sign`, `nullifzero`, `zeroifnull` |
+| `NumericValue`, `IntegerValue`, `FloatingValue`, `DecimalValue` | `round`, `abs`, `ceil`, `floor`, `sign` |
 | `DateValue` | `strftime`, `truncate`, `year`, `month`, `day`, `epoch_seconds` |
 | `TimeValue` | `strftime`, `truncate`, `hour`, `minute`, `second` |
 | `TimestampValue` | `strftime`, `truncate`, `date`, `year`, `month`, `day`, `hour`, `minute`, `second`, `epoch_seconds` |
@@ -949,6 +949,9 @@ Only the methods below are supported, any other `ibis_expr` value is rejected:
 
 The `Column` form of each class, for example `StringColumn`, is also supported. Not every method is
 available on every SQL engine.
+
+The deprecated Ibis methods `nullifzero` and `zeroifnull` are not supported. Use `nullif` with the
+parameter `null_if_expr: 0`, or `fillna` with the parameter `fill_value: 0`, instead.
 
 See the [Examples page](docs/examples.md#sample-row-validation-yaml-with-custom-calc-field)
 for a sample YAML with a custom calculated field.

@@ -122,6 +122,19 @@ def test_supported_expressions_build_for_column_type(class_name, method):
             TABLE.f.round(2),
         ),
         ("ibis.expr.types.IntegerValue.abs", ["i"], [], TABLE.i.abs()),
+        # Documented replacements for the deprecated nullifzero and zeroifnull.
+        (
+            "ibis.expr.types.NumericValue.nullif",
+            ["f"],
+            [{"null_if_expr": 0}],
+            TABLE.f.nullif(0),
+        ),
+        (
+            "ibis.expr.types.NumericValue.fillna",
+            ["f"],
+            [{"fill_value": 0}],
+            TABLE.f.fillna(0),
+        ),
         (
             "ibis.expr.types.DateValue.truncate",
             ["d"],
@@ -193,6 +206,9 @@ def test_custom_strftime(ibis_expr, column):
         "ibis.expr.types.StringValue.replace.__globals__",
         "ibis.expr.types.StringValue.__init__",
         "StringValue.replace",
+        # Deprecated in Ibis 7 and removed in Ibis 8.
+        "ibis.expr.types.NumericValue.nullifzero",
+        "ibis.expr.types.NumericValue.zeroifnull",
         # Inherited by the Ibis class but not usable on boolean columns.
         "ibis.expr.types.BooleanValue.round",
         "ibis.expr.types.BooleanColumn.abs",
