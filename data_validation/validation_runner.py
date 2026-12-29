@@ -18,15 +18,19 @@ import logging
 from data_validation import clients, consts, exceptions, util
 from data_validation.config_manager import ConfigManager
 from data_validation.data_validation import DataValidation
+from data_validation.result_handlers.text import CsvOutput, TextResultHandler
 
 
-def run_validation(config_manager: ConfigManager, dry_run=False, verbose=False):
+def run_validation(
+    config_manager: ConfigManager, dry_run=False, verbose=False, csv_output=None
+):
     """Run a single validation.
 
     Args:
         config_manager (ConfigManager): Validation config manager instance.
         dry_run (bool): Print source and target SQL to stdout in lieu of validation.
         verbose (bool): Validation setting to log queries run.
+        csv_output (CsvOutput): CSV output shared by sequential validations.
     """
     # Only use cached connection for SQLAlchemy backends that manage reconnects for us.
     source_client = (
@@ -77,6 +81,10 @@ def run_validation(config_manager: ConfigManager, dry_run=False, verbose=False):
                     )
                 )
             else:
+                if csv_output is not None and isinstance(
+                    validator.result_handler, TextResultHandler
+                ):
+                    validator.result_handler.csv_output = csv_output
                 validator.execute()
     except Exception as e:
         if config_manager.full_source_table:
@@ -98,10 +106,26 @@ def run_validations(args, config_managers):
         config_managers (list[ConfigManager]): List of config manager instances.
     """
     continue_on_error = getattr(args, "continue_on_error", False)
+    serial = getattr(args, "concurrency", 1) == 1
+    csv_output = None
     failed_validations = []
     for index, config_manager in enumerate(config_managers, start=1):
         try:
-            run_validation(config_manager, dry_run=args.dry_run, verbose=args.verbose)
+            # Concurrent files or other formats can interrupt a CSV report.
+            if (
+                serial
+                and config_manager.config.get(consts.CONFIG_FORMAT)
+                == consts.FORMAT_TYPE_CSV
+            ):
+                csv_output = csv_output or CsvOutput()
+            else:
+                csv_output = None
+            run_validation(
+                config_manager,
+                dry_run=args.dry_run,
+                verbose=args.verbose,
+                csv_output=csv_output,
+            )
         except Exception as e:
             if not continue_on_error:
                 raise
