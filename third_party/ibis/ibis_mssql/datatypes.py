@@ -12,13 +12,40 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from functools import partial
+
 import ibis.expr.datatypes as dt
-from ibis.backends.mssql.datatypes import _to_mssql_types, MSSQLType
+from ibis.backends.mssql.datatypes import (
+    _from_mssql_typenames,
+    _from_mssql_types,
+    _to_mssql_types,
+    MSSQLType,
+)
 from sqlalchemy.dialects import mssql
 
 # Needs to be VARCHAR instead of NVARCHAR for Hash function
 _to_mssql_types[dt.String] = mssql.VARCHAR
 _to_mssql_types[dt.Float64] = mssql.FLOAT
+
+
+class MoneyDecimal(dt.Decimal):
+    """Decimal data type for money and smallmoney columns of custom queries.
+
+    Ibis builds the SQLAlchemy columns of a custom query from their Ibis data types, this
+    maps back to MONEY where a plain Decimal would become NUMERIC.
+    """
+
+    # DVT uses the string form of data types, so it must be the same as for a Decimal.
+    name = "Decimal"
+
+
+_to_mssql_types[MoneyDecimal] = mssql.MONEY
+
+# Ibis maps money types to integers, for both table columns and custom queries.
+_from_mssql_types[mssql.MONEY] = partial(dt.Decimal, 19, 4)
+_from_mssql_types[mssql.SMALLMONEY] = partial(dt.Decimal, 10, 4)
+_from_mssql_typenames["MONEY"] = partial(MoneyDecimal, 19, 4)
+_from_mssql_typenames["SMALLMONEY"] = partial(MoneyDecimal, 10, 4)
 
 _original_to_ibis = MSSQLType.to_ibis
 
