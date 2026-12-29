@@ -18,11 +18,16 @@ Tests that compare compiled SQL across multiple engines belong in
 tests/unit/ibis_addon/test_compiler_matrix.py.
 """
 
+from unittest import mock
+
 import ibis
 import pytest
+import sqlalchemy as sa
 from ibis.backends.mssql.compiler import MsSqlCompiler
+from sqlalchemy.dialects import mssql
 
 from data_validation import consts
+from third_party.ibis.ibis_mssql import Backend
 
 # Import required in order to register DVT operations.
 import third_party.ibis.ibis_addon.operations  # noqa: F401
@@ -93,18 +98,74 @@ def _compile_sql(expr) -> str:
     return str(_compile(expr))
 
 
+def _money_table():
+    """Table with columns as reflected by SQLAlchemy."""
+    backend = Backend()
+    backend._schemas = {}
+    backend._get_sqla_table = mock.Mock(
+        return_value=sa.Table(
+            "t",
+            sa.MetaData(),
+            sa.Column("col_money", mssql.MONEY()),
+            sa.Column("col_smallmoney", mssql.SMALLMONEY()),
+            sa.Column("col_dec_19_4", sa.NUMERIC(19, 4)),
+            sa.Column("col_dec_10_4", sa.NUMERIC(10, 4)),
+        )
+    )
+    return backend.table("t")
+
+
+def _money_custom_query():
+    """Custom query with columns as described by sp_describe_first_result_set."""
+    columns = [
+        ("col_money", "money", 19),
+        ("col_smallmoney", "smallmoney", 10),
+        ("col_dec_19_4", "decimal(19,4)", 19),
+        ("col_dec_10_4", "decimal(10,4)", 10),
+    ]
+    backend = Backend()
+    backend.list_tables = mock.Mock(return_value=[])
+    backend.begin = mock.MagicMock()
+    backend.begin().__enter__().execute().mappings.return_value = [
+        {
+            "name": name,
+            "system_type_name": type_name,
+            "precision": precision,
+            "scale": 4,
+            "is_nullable": True,
+        }
+        for name, type_name, precision in columns
+    ]
+    return backend.sql("SELECT * FROM t")
+
+
+@pytest.mark.parametrize("get_table", [_money_table, _money_custom_query])
 @pytest.mark.parametrize(
-    "data_type,expected",
+    "column,expected_mean,expected_sum",
     [
-        # Decimals that may be money and smallmoney columns.
-        ("decimal(19, 4)", "avg(CAST(t0.c AS FLOAT))"),
-        ("decimal(10, 4)", "avg(CAST(t0.c AS FLOAT))"),
-        ("decimal(10, 2)", "avg(t0.c)"),
+        (
+            "col_money",
+            "avg(CAST(t0.col_money AS NUMERIC(38, 14)))",
+            "sum(CAST(t0.col_money AS NUMERIC(38, 4)))",
+        ),
+        (
+            "col_smallmoney",
+            "avg(CAST(t0.col_smallmoney AS NUMERIC(38, 14)))",
+            "sum(CAST(t0.col_smallmoney AS NUMERIC(38, 4)))",
+        ),
+        # Decimals with the same precision and scale as money types are not cast.
+        ("col_dec_19_4", "avg(t0.col_dec_19_4)", "sum(t0.col_dec_19_4)"),
+        ("col_dec_10_4", "avg(t0.col_dec_10_4)", "sum(t0.col_dec_10_4)"),
     ],
 )
-def test_mean_casts_money_to_float(data_type, expected):
-    """AVG(money) returns money, which has only 4 decimal places."""
-    assert expected in _compile_sql(ibis.table({"c": data_type}, name="t").c.mean())
+def test_mean_and_sum_cast_money_to_numeric(
+    get_table, column, expected_mean, expected_sum
+):
+    """AVG(money) and SUM(money) return money, which truncates averages and can overflow."""
+    table = get_table()
+
+    assert expected_mean in _compile_sql(table[column].mean())
+    assert expected_sum in _compile_sql(table[column].sum())
 
 
 def test_fillna_inlines_literal():

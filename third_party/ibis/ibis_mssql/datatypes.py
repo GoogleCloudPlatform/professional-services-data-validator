@@ -27,11 +27,25 @@ from sqlalchemy.dialects import mssql
 _to_mssql_types[dt.String] = mssql.VARCHAR
 _to_mssql_types[dt.Float64] = mssql.FLOAT
 
+
+class MoneyDecimal(dt.Decimal):
+    """Decimal data type for money and smallmoney columns of custom queries.
+
+    Ibis builds the SQLAlchemy columns of a custom query from their Ibis data types, this
+    maps back to MONEY where a plain Decimal would become NUMERIC.
+    """
+
+    # DVT uses the string form of data types, so it must be the same as for a Decimal.
+    name = "Decimal"
+
+
+_to_mssql_types[MoneyDecimal] = mssql.MONEY
+
 # Ibis maps money types to integers, for both table columns and custom queries.
-_money = partial(dt.Decimal, 19, 4)
-_smallmoney = partial(dt.Decimal, 10, 4)
-_from_mssql_types.update({mssql.MONEY: _money, mssql.SMALLMONEY: _smallmoney})
-_from_mssql_typenames.update({"MONEY": _money, "SMALLMONEY": _smallmoney})
+_from_mssql_types[mssql.MONEY] = partial(dt.Decimal, 19, 4)
+_from_mssql_types[mssql.SMALLMONEY] = partial(dt.Decimal, 10, 4)
+_from_mssql_typenames["MONEY"] = partial(MoneyDecimal, 19, 4)
+_from_mssql_typenames["SMALLMONEY"] = partial(MoneyDecimal, 10, 4)
 
 _original_to_ibis = MSSQLType.to_ibis
 

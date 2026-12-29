@@ -40,5 +40,8 @@ def test_money_types_are_decimal(sa_type, type_name, precision, nullable):
 
     # Table columns.
     assert MSSQLType.to_ibis(sa_type, nullable=nullable) == expected
-    # Custom query columns.
-    assert _type_from_result_set_info(result_set_info) == expected
+    # Custom query columns, which must map back to a money type.
+    query_type = _type_from_result_set_info(result_set_info)
+    assert query_type.is_decimal()
+    assert str(query_type) == str(expected)
+    assert MSSQLType.from_ibis(query_type) is mssql.MONEY

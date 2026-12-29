@@ -488,7 +488,17 @@ def test_column_validation_ss_types_to_bigquery():
     avg_cols = [
         _
         for _ in cols
-        if _ in ("id", "col_int1", "col_int2", "col_int4", "col_int8", "col_dec")
+        if _
+        in (
+            "id",
+            "col_int1",
+            "col_int2",
+            "col_int4",
+            "col_int8",
+            "col_dec",
+            "col_money",
+            "col_smallmoney",
+        )
     ]
     column_validation_test(
         tc="bq-conn",
