@@ -79,6 +79,10 @@ to learn more about how DVT uses the CLI to generate SQL queries.
 
 Note that we do not support nested or complex columns for column or row validations.
 
+With `--format csv`, consecutive validations with the same columns share one header when run sequentially.
+Each command or config file starts a new report.
+If `--filter-status` removes every row, the report still contains its header.
+
 #### Column Validations
 
 Below is the command syntax for column validations. To run a grouped column

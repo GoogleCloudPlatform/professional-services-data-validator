@@ -1135,6 +1135,12 @@ class ConfigManager(object):
                     if column not in arg_value
                 ]
                 arg_value = included_cols
+            else:
+                for column in dict.fromkeys(arg_value):
+                    if column not in casefold_source_columns:
+                        logging.warning(
+                            f"Skipping {agg_type} on {column} as column is not present in source table"
+                        )
 
             if supported_types:
                 # This mutates external supported_types, making it local as part of adding more values.
@@ -1349,8 +1355,15 @@ class ConfigManager(object):
         return order_of_operations
 
     def _filter_columns_by_column_list(
-        self, casefold_columns: dict, col_list: list, exclude_cols: bool = False
+        self,
+        casefold_columns: dict,
+        col_list: list,
+        table_label: str,
+        exclude_cols: bool = False,
     ) -> dict:
+        """Filter casefold_columns by col_list, warning if any requested columns do not exist.
+
+        table_label is "source" or "target" and identifies the table in the warning."""
         if col_list:
             filter_list = [_.casefold() for _ in col_list]
             if exclude_cols:
@@ -1359,6 +1372,11 @@ class ConfigManager(object):
                     k: v for (k, v) in casefold_columns.items() if k not in filter_list
                 }
             else:
+                for column in dict.fromkeys(filter_list):
+                    if column not in casefold_columns:
+                        logging.warning(
+                            f"Requested column {column} is not present in {table_label} table"
+                        )
                 # Include columns based on col_list if provided
                 casefold_columns = {
                     k: v for (k, v) in casefold_columns.items() if k in filter_list
@@ -1447,10 +1465,10 @@ class ConfigManager(object):
         casefold_target_columns = {x.casefold(): str(x) for x in target_table.columns}
 
         casefold_source_columns = self._filter_columns_by_column_list(
-            casefold_source_columns, col_list
+            casefold_source_columns, col_list, "source"
         )
         casefold_target_columns = self._filter_columns_by_column_list(
-            casefold_target_columns, col_list
+            casefold_target_columns, col_list, "target"
         )
 
         (
@@ -1546,7 +1564,7 @@ class ConfigManager(object):
         source_table = self.get_source_ibis_calculated_table()
         casefold_source_columns = {_.casefold(): str(_) for _ in source_table.columns}
         casefold_source_columns = self._filter_columns_by_column_list(
-            casefold_source_columns, col_list, exclude_cols=exclude_cols
+            casefold_source_columns, col_list, "source", exclude_cols=exclude_cols
         )
         casefold_source_columns, _ = self._filter_columns_by_data_type(
             casefold_source_columns, casefold_source_columns
