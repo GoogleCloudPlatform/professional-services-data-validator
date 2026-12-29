@@ -16,7 +16,12 @@ import datetime
 import decimal
 from unittest import mock
 
+import ibis
 import pytest
+from ibis.expr import operations as ops
+
+from data_validation.query_builder.partition_row_builder import PartitionRowBuilder
+from data_validation.query_builder.query_builder import QueryBuilder
 
 DVT_CORE_TYPES_CURS = [
     ["id", int, None, 8, None, None, False],
@@ -184,3 +189,71 @@ def test_raw_column_metadata_quotes_identifiers(
     backend.con = mock.Mock()
     assert list(backend.raw_column_metadata(database=database, table=table)) == []
     assert mock_raw_sql.call_args.args[0] == f"SELECT TOP 1 * FROM {expected_source} t0"
+
+
+@pytest.mark.skipif(not get_module_under_test(), reason="No Teradata driver")
+def test_adapt_types_preserves_decimal_precision_and_scale(module_under_test):
+    """Test that _adapt_types preserves precision and scale for decimal columns."""
+    import ibis.expr.datatypes as dt
+
+    backend = module_under_test.Backend()
+    descr = [
+        ["id", int, None, 4, None, None, False],
+        ["col_dec_16_8", decimal.Decimal, None, 18, 16, 8, False],
+        ["col_dec_38_0", decimal.Decimal, None, 18, 38, 0, True],
+    ]
+    assert backend._adapt_types(descr) == {
+        "id": dt.int64,
+        "col_dec_16_8": dt.Decimal(16, 8),
+        "col_dec_38_0": dt.Decimal(38, 0),
+    }
+
+
+@pytest.mark.parametrize("count, use_access_lock", [(0, False), (2**40, True)])
+def test_partition_count_uses_arrow_scalar(
+    module_under_test, monkeypatch, count, use_access_lock
+):
+    backend = module_under_test.Backend()
+    backend.use_no_lock_tables = use_access_lock
+    table = ops.DatabaseTable(
+        "test_table", ibis.schema({"id": "int64"}), backend
+    ).to_expr()
+    backend.con = mock.Mock()
+    backend.con.execute.return_value.fetchmany.side_effect = [[(count,)], []]
+    monkeypatch.setattr("data_validation.clients.get_ibis_table", lambda *_: table)
+    query_builder = QueryBuilder(
+        aggregate_fields=[],
+        calculated_fields=[],
+        filters=[],
+        grouped_fields=[],
+        comparison_fields=[],
+    )
+    row_builder = PartitionRowBuilder(
+        ["id"], backend, None, "test_table", None, query_builder
+    )
+
+    result = row_builder.get_count()
+    assert type(result) is int
+    assert result == count
+    query = backend.con.execute.call_args.args[0]
+    assert "count(" in query.lower()
+    assert query.startswith(backend.NO_LOCK_SQL) is use_access_lock
+
+
+@pytest.mark.skipif(not get_module_under_test(), reason="No Teradata driver")
+def test_inherited_execute_preserves_decimal_and_reuses_cursor(module_under_test):
+    backend = module_under_test.Backend()
+    backend.con = mock.Mock()
+    backend.use_no_lock_tables = True
+    table = ibis.table({"id": "decimal(31, 0)"}, name="items")
+    key = decimal.Decimal("1234567890123456789012345678901")
+    cursor = backend.con.execute.return_value
+    cursor.fetchall.side_effect = [RuntimeError("fetch failed"), [(key,)], []]
+
+    with pytest.raises(RuntimeError, match="fetch failed"):
+        backend.execute(table)
+    assert backend.execute(table)["id"].tolist() == [key]
+    assert backend.execute(table).empty
+    for call in backend.con.execute.call_args_list:
+        assert call.args[0].count(backend.NO_LOCK_SQL) == 1
+    cursor.close.assert_not_called()

@@ -146,15 +146,24 @@ def dvt_handle_failed_column_type_inference(
         quoted_name = quoted_schema + "." + quoted_name
     # End of custom DVT code
 
-    for colname, type in self._metadata(quoted_name):
-        if colname.lower() in nulltype_cols:
+    # SQLAlchemy keeps case insensitive names in lower case but quoted names
+    # exactly as they are, e.g. "WarrantySpan". Match exactly first, then
+    # case insensitively, and use the name as it is in table.c so that the
+    # NullType column is replaced rather than a new column added alongside it.
+    nulltype_cols_lower = {c.lower(): c for c in nulltype_cols}
+    for colname, dtype in self._metadata(quoted_name):
+        if colname in nulltype_cols:
+            table_colname = colname
+        else:
+            table_colname = nulltype_cols_lower.get(colname.lower())
+        if table_colname:
             # replace null types discovered by sqlalchemy with non null
             # types
             table.append_column(
                 sa.Column(
-                    colname.lower(),
-                    AlchemyType.from_ibis(type),
-                    nullable=type.nullable,
+                    table_colname,
+                    AlchemyType.from_ibis(dtype),
+                    nullable=dtype.nullable,
                     quote=self.compiler.translator_class._quote_column_names,
                 ),
                 replace_existing=True,

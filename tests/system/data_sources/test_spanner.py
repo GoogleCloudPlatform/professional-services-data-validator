@@ -15,7 +15,7 @@
 import datetime
 import json
 import os
-import pathlib
+from decimal import Decimal
 from unittest import mock
 
 import pytest
@@ -30,6 +30,7 @@ from data_validation import (
     validation_runner,
 )
 from tests.system.data_sources.common_functions import (
+    partition_table_test,
     DVT_CORE_TYPES_COLUMNS,
     DVT_TRICKY_DATES_COLUMNS,
     binary_key_assertions,
@@ -37,7 +38,6 @@ from tests.system.data_sources.common_functions import (
     connections_add_test,
     custom_query_validation_test,
     find_tables_test,
-    generate_and_run_table_partitions_test,
     id_column_query_row_validation_test,
     id_column_row_validation_test,
     id_type_test_assertions,
@@ -867,6 +867,36 @@ def test_row_validation_binary_pk_to_bigquery():
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
+def test_row_validation_decimal_pk_to_bigquery():
+    """Spanner to BigQuery dvt_decimals row validation.
+    This is testing decimal primary key join columns.
+    """
+    row_validation_test(
+        tables="pso_data_validator.dvt_decimals",
+        hash="*",
+        primary_keys="col_dec_16_8",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_custom_query_row_validation_decimal_pk_to_bigquery():
+    """Teradata to BigQuery dvt_decimals testing decimal primary key custom-query row validation"""
+    custom_query_validation_test(
+        validation_type="row",
+        source_query="select * from dvt_decimals",
+        target_query="select * from pso_data_validator.dvt_decimals",
+        hash="*",
+        primary_keys="col_dec_16_8",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
 def test_row_validation_comp_fields_binary_values_to_bigquery():
     """dvt_binary row validation with comparison fields."""
     row_validation_test(
@@ -1014,16 +1044,18 @@ def test_custom_query_row_validation_many_columns():
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
-def test_generate_and_run_partitions(tmp_path: pathlib.Path):
+def test_generate_and_run_partitions():
     """Test generate and execute partition configs."""
     pytest.skip("Skipping test_generate_and_run_partitions due to issue-1613.")
     # Spanner does not support ROW_NUMBER() which is used by generate-table-partitions on
     # the source connection (issue-1059). Instead we run end-to-end partition tests using
     # BigQuery as the source with Spanner as the target, the same as Sybase.
-    generate_and_run_table_partitions_test(
-        tmp_path,
+    partition_table_test(
         sc="bq-conn",
         tc="mock-conn",
+        partition_num=2,
+        filters=None,
+        expected_rows=32,
     )
 
 
@@ -1112,3 +1144,27 @@ def test_cli_find_tables():
         "target_schema_name": "pso_data_validator",
         "target_table_name": "dvt_core_types_vw",
     } not in tables
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_generate_partitions_large_decimal_keys():
+    # Spanner supports NUMERIC(38, 9) but cannot generate ROW_NUMBER boundaries.
+    # Match its 29-digit fixture IDs using a BigQuery source query.
+    partition_table_test(
+        sc="bq-conn",
+        expected_ids=[Decimal(f"{i}2345678901234567890123456789") for i in range(1, 6)],
+        tables="pso_data_validator.dvt_large_decimals",
+        pk="id",
+        filters=None,
+        comparison="--comparison-fields=col_data",
+        query_args=(
+            "-sq="
+            + (
+                "SELECT CAST(SUBSTR(CAST(id AS STRING), 1, 29) AS NUMERIC) AS id, col_data FROM pso_data_validator.dvt_large_decimals"
+            ),
+            "-tq=" + ("SELECT id, col_data FROM dvt_large_decimals"),
+        ),
+    )
