@@ -1591,7 +1591,7 @@ def get_query_from_file(filename):
     query = ""
     try:
         query = gcs_helper.read_file(filename, download_as_text=True)
-        query = query.rstrip(";\n")
+        query = query.strip().rstrip(";\n")
     except IOError as e:
         logging.error(f"Cannot read query file {filename}: {e}")
 
