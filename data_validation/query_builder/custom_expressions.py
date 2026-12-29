@@ -81,8 +81,9 @@ CLASS_METHODS = {
     "FloatingColumn": NUMERIC_METHODS,
     "DecimalValue": NUMERIC_METHODS,
     "DecimalColumn": NUMERIC_METHODS,
-    "BooleanValue": NUMERIC_METHODS,
-    "BooleanColumn": NUMERIC_METHODS,
+    # Ibis booleans inherit the numeric methods but they do not work on boolean columns.
+    "BooleanValue": (),
+    "BooleanColumn": (),
     "DateValue": DATE_METHODS,
     "DateColumn": DATE_METHODS,
     "TimeValue": TIME_METHODS,

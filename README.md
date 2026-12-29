@@ -941,11 +941,11 @@ Only the methods below are supported, any other `ibis_expr` value is rejected:
 | Class | Methods |
 |---|---|
 | `StringValue` | `replace`, `re_replace`, `re_extract`, `substr`, `left`, `right`, `upper`, `lower`, `capitalize`, `strip`, `lstrip`, `rstrip`, `lpad`, `rpad`, `reverse`, `length` |
-| `NumericValue`, `IntegerValue`, `FloatingValue`, `DecimalValue`, `BooleanValue` | `round`, `abs`, `ceil`, `floor`, `sign`, `nullifzero`, `zeroifnull` |
+| `NumericValue`, `IntegerValue`, `FloatingValue`, `DecimalValue` | `round`, `abs`, `ceil`, `floor`, `sign`, `nullifzero`, `zeroifnull` |
 | `DateValue` | `strftime`, `truncate`, `year`, `month`, `day`, `epoch_seconds` |
 | `TimeValue` | `strftime`, `truncate`, `hour`, `minute`, `second` |
 | `TimestampValue` | `strftime`, `truncate`, `date`, `year`, `month`, `day`, `hour`, `minute`, `second`, `epoch_seconds` |
-| `Value` and all classes above | `cast`, `fillna`, `nullif`, `coalesce` |
+| `Value`, `BooleanValue` and all classes above | `cast`, `fillna`, `nullif`, `coalesce` |
 
 The `Column` form of each class, for example `StringColumn`, is also supported. Not every method is
 available on every SQL engine.

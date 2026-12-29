@@ -30,9 +30,41 @@ TABLE = ibis.table(
         "s2": "string",
         "i": "int64",
         "f": "float64",
+        "n": "decimal(10,2)",
+        "b": "boolean",
     },
     name="my_table",
 )
+
+# A column of the matching type for each supported Ibis class, without its suffix.
+CLASS_COLUMNS = {
+    "": "s",
+    "String": "s",
+    "Numeric": "f",
+    "Integer": "i",
+    "Floating": "f",
+    "Decimal": "n",
+    "Boolean": "b",
+    "Date": "d",
+    "Time": "t",
+    "Timestamp": "ts",
+}
+
+# Arguments for the supported methods that require them.
+METHOD_PARAMS = {
+    "replace": {"pattern": "a", "replacement": "b"},
+    "re_replace": {"pattern": "a", "replacement": "b"},
+    "re_extract": {"pattern": "a", "index": 0},
+    "substr": {"start": 0},
+    "left": {"nchars": 1},
+    "right": {"nchars": 1},
+    "lpad": {"length": 5},
+    "rpad": {"length": 5},
+    "strftime": {"format_str": "%Y"},
+    "cast": {"target_type": "string"},
+    "fillna": {"fill_value": ibis.null()},
+    "nullif": {"null_if_expr": ibis.null()},
+}
 
 LEGACY_LAMBDA = "lambda expr, format_str: expr.strftime(format_str)"
 
@@ -52,6 +84,25 @@ def _custom_field(ibis_expr, fields, params=None):
 def test_supported_expressions_exist_in_ibis(ibis_expr):
     """Fails if an Ibis upgrade renames or removes a class or method."""
     assert callable(custom_expressions.resolve_custom_expression(ibis_expr))
+
+
+@pytest.mark.parametrize(
+    "class_name,method",
+    [
+        (class_name, method)
+        for class_name, methods in custom_expressions.CLASS_METHODS.items()
+        for method in methods + custom_expressions.GENERAL_METHODS
+    ],
+)
+def test_supported_expressions_build_for_column_type(class_name, method):
+    """A method can exist through inheritance but still not work on the column type."""
+    column = CLASS_COLUMNS[class_name.removesuffix("Value").removesuffix("Column")]
+    if method == "truncate":
+        params = {"unit": "h" if column == "t" else "D"}
+    else:
+        params = METHOD_PARAMS.get(method, {})
+    field = _custom_field(f"ibis.expr.types.{class_name}.{method}", [column], [params])
+    assert field.compile(TABLE).get_name() == "calc"
 
 
 @pytest.mark.parametrize(
@@ -142,6 +193,9 @@ def test_custom_strftime(ibis_expr, column):
         "ibis.expr.types.StringValue.replace.__globals__",
         "ibis.expr.types.StringValue.__init__",
         "StringValue.replace",
+        # Inherited by the Ibis class but not usable on boolean columns.
+        "ibis.expr.types.BooleanValue.round",
+        "ibis.expr.types.BooleanColumn.abs",
         # A method of a different class.
         "ibis.expr.types.DateValue.hour",
         # Code, including variations of supported values.
