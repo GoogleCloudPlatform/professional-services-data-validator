@@ -916,8 +916,9 @@ which are listed in the CalculatedField() class methods in the [QueryBuilder](da
 
 You can also specify custom functions (i.e. replace() or truncate()) from the Ibis expression
 [API reference](https://ibis-project.org/reference/expressions/generic/). Keep in mind these will run
-on both source and target systems. You will need to specify the Ibis API expression and the parameters
-required, if any, with the 'params' block as shown below:
+on both source and target systems. You will need to specify the Ibis API expression, in the form
+`ibis.expr.types.<Class>.<method>`, and the parameters required, if any, with the 'params' block as
+shown below:
 
 ```yaml
 - calculated_fields:
@@ -928,12 +929,27 @@ required, if any, with the 'params' block as shown below:
     target_calculated_columns:
     - start_time
     type: custom
-    ibis_expr: ibis.expr.types.TemporalValue.strftime
+    ibis_expr: ibis.expr.types.TimestampValue.strftime
     params:
     - format_str: '%m%d%Y'
 ```
 
-The above block references the [TemporalValue.strftime](https://ibis-project.org/reference/expressions/timestamps/#ibis.expr.types.temporal.TemporalValue.strftime) Ibis API expression.
+The above block references the TimestampValue.strftime Ibis API expression, which DVT also accepts for date and time columns.
+
+Only the methods below are supported, any other `ibis_expr` value is rejected:
+
+| Class | Methods |
+|---|---|
+| `StringValue` | `replace`, `re_replace`, `re_extract`, `substr`, `left`, `right`, `upper`, `lower`, `capitalize`, `strip`, `lstrip`, `rstrip`, `lpad`, `rpad`, `reverse`, `length` |
+| `NumericValue`, `IntegerValue`, `FloatingValue`, `DecimalValue`, `BooleanValue` | `round`, `abs`, `ceil`, `floor`, `sign`, `nullifzero`, `zeroifnull` |
+| `DateValue` | `strftime`, `truncate`, `year`, `month`, `day`, `epoch_seconds` |
+| `TimeValue` | `strftime`, `truncate`, `hour`, `minute`, `second` |
+| `TimestampValue` | `strftime`, `truncate`, `date`, `year`, `month`, `day`, `hour`, `minute`, `second`, `epoch_seconds` |
+| `Value` and all classes above | `cast`, `fillna`, `nullif`, `coalesce` |
+
+The `Column` form of each class, for example `StringColumn`, is also supported. Not every method is
+available on every SQL engine.
+
 See the [Examples page](docs/examples.md#sample-row-validation-yaml-with-custom-calc-field)
 for a sample YAML with a custom calculated field.
 

@@ -681,6 +681,43 @@ def test_append_pre_agg_calc_field_uuid(
 
 
 @pytest.mark.parametrize(
+    "source_type,target_type,expected_format",
+    [
+        ("date", "date", "%Y-%m-%d"),
+        ("date", "timestamp", "%Y-%m-%d"),
+        ("timestamp", "timestamp", "%Y-%m-%d %H:%M:%S"),
+    ],
+)
+def test_apply_base_cast_overrides_temporal(
+    module_under_test, source_type, target_type, expected_format
+):
+    """Date and timestamp casts are replaced with a supported custom strftime expression."""
+    config_manager = module_under_test.ConfigManager(
+        copy.deepcopy(SAMPLE_CONFIG), MockIbisClient(), MockIbisClient(), verbose=False
+    )
+    source_table = ibis.table({"col_a": source_type}, name="source")
+    target_table = ibis.table({"col_a": target_type}, name="target")
+
+    col_config = config_manager._apply_base_cast_overrides(
+        "col_a",
+        "col_a",
+        {"calc_type": consts.CALC_FIELD_CAST},
+        source_table,
+        target_table,
+    )
+
+    assert col_config == {
+        "calc_type": consts.CONFIG_CUSTOM,
+        "calc_params": {
+            consts.CONFIG_CUSTOM_IBIS_EXPR: "ibis.expr.types.TimestampValue.strftime",
+            consts.CONFIG_CUSTOM_PARAMS: [
+                {consts.CONFIG_CUSTOM_PARAM_FORMAT_STR: expected_format}
+            ],
+        },
+    }
+
+
+@pytest.mark.parametrize(
     "source_name,target_name,check_client,expect_source_called,expect_target_called,expected_result",
     [
         ("bigquery", "postgres", "mssql", False, False, False),

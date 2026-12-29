@@ -20,6 +20,7 @@ import ibis.expr.datatypes as dt
 import yaml
 
 from data_validation import clients, consts, gcs_helper, state_manager
+from data_validation.query_builder import custom_expressions
 from data_validation.result_handlers.factory import build_result_handler
 from data_validation.validation_builder import ValidationBuilder
 
@@ -1310,7 +1311,7 @@ class ConfigManager(object):
             col_config["calc_type"] = consts.CONFIG_CUSTOM
             custom_params = {
                 "calc_params": {
-                    consts.CONFIG_CUSTOM_IBIS_EXPR: "lambda expr, format_str: expr.strftime(format_str)",
+                    consts.CONFIG_CUSTOM_IBIS_EXPR: custom_expressions.STRFTIME_EXPR,
                     consts.CONFIG_CUSTOM_PARAMS: [
                         {consts.CONFIG_CUSTOM_PARAM_FORMAT_STR: fmt}
                     ],
