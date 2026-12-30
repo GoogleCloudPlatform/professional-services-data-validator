@@ -25,7 +25,6 @@ with open("README.md", "r") as fh:
     long_description = fh.read()
 
 dependencies = [
-    "Flask>=2.2",  # Some versions of airflow such as 2.9.1 depend on flask<2.3 and >=2.2
     "fsspec",
     "google-api-python-client>=2.144.0",
     "google-cloud-bigquery>=3.25.0",

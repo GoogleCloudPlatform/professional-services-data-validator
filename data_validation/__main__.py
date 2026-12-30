@@ -615,10 +615,6 @@ def main():
         if args.partition_num is not None:
             cli_tools.check_no_yaml_files(args.partition_num, args.parts_per_file)
         partition_and_store_config_files(args)
-    elif args.command == "deploy":
-        from data_validation import app
-
-        app.app.run(debug=True, host="0.0.0.0", port=int(os.environ.get("PORT", 8080)))
     else:
         raise ValueError(f"Positional Argument '{args.command}' is not supported")
 
