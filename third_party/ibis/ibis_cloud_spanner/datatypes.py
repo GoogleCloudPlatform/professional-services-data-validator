@@ -15,7 +15,12 @@ from typing import List
 
 import ibis.expr.datatypes as dt
 import ibis.expr.schema as sch
-from google.cloud.spanner_v1.types import Type, TypeCode, StructType
+from google.cloud.spanner_v1.types import (
+    StructType,
+    Type,
+    TypeAnnotationCode,
+    TypeCode,
+)
 
 _DTYPE_TO_IBIS_TYPE = {
     TypeCode.INT64: dt.int64,
@@ -32,6 +37,20 @@ _DTYPE_TO_IBIS_TYPE = {
 }
 
 
+def is_pg_numeric(field: Type) -> bool:
+    """Return True if a Spanner `Type` is a PostgreSQL dialect NUMERIC.
+
+    PostgreSQL dialect types share a type code with a GoogleSQL type and are told apart by
+    a type annotation. PG_NUMERIC is the only one that needs different handling: unlike
+    GoogleSQL NUMERIC it has no fixed precision and scale. PG_JSONB and PG_OID behave like
+    their type codes, JSON and INT64.
+    """
+    return (
+        field.code == TypeCode.NUMERIC
+        and field.type_annotation == TypeAnnotationCode.PG_NUMERIC
+    )
+
+
 def dtype_from_spanner_field(field: Type) -> dt.DataType:
     """Convert Spanner `Type` to an ibis type."""
     code = field.code
@@ -42,6 +61,8 @@ def dtype_from_spanner_field(field: Type) -> dt.DataType:
         raise TypeError(f"Unsupported Spanner data type: {code}") from None
     if typ == TypeCode.ARRAY:
         return dt.Array(dtype_from_spanner_field(field.array_element_type))
+    if is_pg_numeric(field):
+        return dt.Decimal()
     try:
         return _DTYPE_TO_IBIS_TYPE[typ]
     except KeyError:

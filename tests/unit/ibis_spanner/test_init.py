@@ -17,15 +17,18 @@
 from unittest import mock
 
 from google.cloud.spanner_v1 import param_types
+import ibis
 import pytest
 
-from data_validation import clients, consts, exceptions
+from data_validation import clients, consts
 from third_party.ibis.ibis_cloud_spanner import (
-    SPANNER_DIALECT_QUERY,
+    Backend,
     SPANNER_LIST_BASE_TABLES_QUERY,
     SPANNER_LIST_TABLES_QUERY,
     SPANNER_PRIMARY_KEY_COLUMNS_QUERY,
 )
+from third_party.ibis.ibis_cloud_spanner.native import SPANNER_DIALECT_QUERY
+from third_party.ibis.ibis_spanner_postgres import SpannerPostgresBackend
 
 SPANNER_CONN_CONFIG = {
     consts.SOURCE_TYPE: consts.SOURCE_TYPE_SPANNER,
@@ -74,14 +77,115 @@ def test_get_data_client_googlesql_dialect(mock_client_class, dialect_rows):
 
 @mock.patch("third_party.ibis.ibis_cloud_spanner.spanner.Client")
 def test_get_data_client_postgresql_dialect(mock_client_class):
-    """A PostgreSQL dialect database raises a clear DataClientConnectionFailure."""
+    """A PostgreSQL dialect database routes to SpannerPostgresBackend in one dialect query."""
+    mock_snapshot = _mock_spanner_client(mock_client_class, [["POSTGRESQL"]])
+    ibis_client = clients.get_data_client(SPANNER_CONN_CONFIG)
+
+    assert isinstance(ibis_client, SpannerPostgresBackend)
+    assert ibis_client.name == "spanner_postgres"
+    assert ibis_client.instance_id == SPANNER_CONN_CONFIG["instance_id"]
+    assert ibis_client.dataset_id == SPANNER_CONN_CONFIG["database_id"]
+    mock_client_class.assert_called_once()
+    mock_snapshot.execute_sql.assert_called_once_with(SPANNER_DIALECT_QUERY)
+
+
+@mock.patch("third_party.ibis.ibis_cloud_spanner.spanner.Client")
+def test_spanner_backend_do_connect_rejects_postgresql_when_opening_handles(
+    mock_client_class,
+):
+    """Direct GoogleSQL Backend.do_connect() still raises for PostgreSQL databases."""
     mock_snapshot = _mock_spanner_client(mock_client_class, [["POSTGRESQL"]])
     with pytest.raises(
-        exceptions.DataClientConnectionFailure,
+        NotImplementedError,
         match=r"Spanner database my-database uses the PostgreSQL dialect which is not supported",
     ):
-        clients.get_data_client(SPANNER_CONN_CONFIG)
+        Backend().do_connect("my-instance", "my-database", project_id="my-project")
     mock_snapshot.execute_sql.assert_called_once_with(SPANNER_DIALECT_QUERY)
+
+
+@mock.patch("third_party.ibis.ibis_cloud_spanner.spanner.Client")
+def test_do_connect_with_opened_handles(mock_client_class):
+    """Handles opened by the caller are reused without re-running dialect detection."""
+    client, instance, database = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
+    mock_snapshot = database.snapshot.return_value.__enter__.return_value
+    backend = Backend()
+
+    backend.do_connect(
+        "my-instance",
+        "my-database",
+        client=client,
+        instance=instance,
+        database=database,
+    )
+
+    mock_client_class.assert_not_called()
+    client.instance.assert_not_called()
+    instance.database.assert_not_called()
+    assert backend.client is client
+    assert backend.instance is instance
+    assert backend.database_name is database
+    assert backend.instance_id == "my-instance"
+    assert backend.dataset_id == "my-database"
+    mock_snapshot.execute_sql.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", ["client", "instance", "database"])
+@mock.patch("third_party.ibis.ibis_cloud_spanner.spanner.Client")
+def test_do_connect_with_some_opened_handles(mock_client_class, missing):
+    """Opened handles belong together, a partial set is a caller error."""
+    handles = {
+        "client": mock.MagicMock(),
+        "instance": mock.MagicMock(),
+        "database": mock.MagicMock(),
+    }
+    del handles[missing]
+
+    with pytest.raises(ValueError, match="must be passed together or not at all"):
+        Backend().do_connect("my-instance", "my-database", **handles)
+    mock_client_class.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "run_query",
+    [
+        lambda client: client.raw_sql("SELECT 1"),
+        lambda client: client._execute("SELECT 1"),
+        lambda client: client.execute(
+            ibis.table([("id", "int64")], name="dvt_core_types")
+        ),
+        lambda client: client._get_schema_using_query("SELECT 1"),
+        lambda client: client.get_schema("dvt_core_types"),
+        lambda client: client.exists_table("dvt_core_types"),
+    ],
+    ids=[
+        "raw_sql",
+        "_execute",
+        "execute",
+        "_get_schema_using_query",
+        "get_schema",
+        "exists_table",
+    ],
+)
+@mock.patch("third_party.ibis.ibis_cloud_spanner.spanner.Client")
+def test_queries_reuse_connected_database(mock_client_class, run_query):
+    """Creating a Database per query leaks a session pool and a maintenance thread."""
+    mock_snapshot = _mock_spanner_client(mock_client_class, [["GOOGLE_STANDARD_SQL"]])
+    ibis_client = clients.get_data_client(SPANNER_CONN_CONFIG)
+    mock_instance = mock_client_class.return_value.instance.return_value
+    mock_instance.database.reset_mock()
+    mock_snapshot.execute_sql.reset_mock()
+    mock_result = mock.MagicMock()
+    mock_result.__iter__.side_effect = lambda: iter([])
+    mock_result.fields = []
+    mock_snapshot.execute_sql.return_value = mock_result
+
+    run_query(ibis_client)
+
+    mock_instance.database.assert_not_called()
+    mock_snapshot.execute_sql.assert_called()
+    # Admin API calls.
+    ibis_client.database_name.table.assert_not_called()
+    ibis_client.database_name.reload.assert_not_called()
 
 
 @pytest.mark.parametrize(

@@ -880,7 +880,7 @@ def test_row_validation_decimal_pk_to_bigquery():
     new=mock_get_connection_config,
 )
 def test_custom_query_row_validation_decimal_pk_to_bigquery():
-    """Teradata to BigQuery dvt_decimals testing decimal primary key custom-query row validation"""
+    """Spanner to BigQuery dvt_decimals testing decimal primary key custom-query row validation"""
     custom_query_validation_test(
         validation_type="row",
         source_query="select * from dvt_decimals",

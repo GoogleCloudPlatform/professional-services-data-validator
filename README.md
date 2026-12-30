@@ -33,7 +33,7 @@ DVT supports the following connection types:
 *   [Oracle](docs/connections.md#oracle)
 *   [Postgres](docs/connections.md#postgres)
 *   [Redshift](docs/connections.md#redshift)
-*   [Spanner](docs/connections.md#google-spanner)
+*   [Spanner (GoogleSQL and PostgreSQL dialects)](docs/connections.md#google-spanner)
 *   [Snowflake](docs/connections.md#snowflake)
 *   [Sybase ASE](docs/connections.md#sybase)
 *   [Teradata](docs/connections.md#teradata)
