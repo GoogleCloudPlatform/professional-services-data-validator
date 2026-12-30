@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# This is a sample to adapt to your needs, not a supported service.
+# It has no authentication of its own: see README.md before deploying it.
+
 import logging
 import os
 from data_validation import data_validation
@@ -53,10 +56,8 @@ def run():
         )
 
 
-@app.route("/test", methods=["POST"])
-def other():
-    return _get_request_content(flask.request)
-
-
 if __name__ == "__main__":
-    app.run(debug=True, host="0.0.0.0", port=int(os.environ.get("PORT", 8080)))
+    app.run(
+        host=os.environ.get("HOST", "127.0.0.1"),
+        port=int(os.environ.get("PORT", 8080)),
+    )

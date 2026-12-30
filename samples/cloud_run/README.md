@@ -1,5 +1,20 @@
 # Data Validation on Cloud Run (Service)
 
+This is a sample to adapt to your needs, not a supported service.
+
+### Security
+
+The app has no authentication of its own. Anyone who can call it supplies the
+full validation config, including connection details or the name of a stored
+connection, and the validation runs with the credentials of the service's
+service account. Therefore:
+
+- Only deploy it behind IAM or an equivalent control. The commands below use
+  `--no-allow-unauthenticated`, so callers need the Cloud Run Invoker role
+  (`roles/run.invoker`).
+- Use a dedicated service account that has only the permissions your validations
+  need. `deploy.sh` does not set one, so add `--service-account` to it.
+
 ### Quick Steps
 
 The deployment logic is discussed in more detail below; however, to quickly
@@ -55,6 +70,21 @@ gcloud run deploy dvt \
   --network=${NETWORK} \
   --set-env-vars=PSO_DV_CONN_HOME=${PSO_DV_CONN_HOME}
 ```
+
+### Run Locally
+
+You can also run the sample without a container:
+
+```bash
+pip install Flask google-pso-data-validator
+python main.py
+```
+
+It listens on `127.0.0.1:8080` by default, so only the local machine can connect.
+Set `PORT` to change the port. To accept connections from other machines, or
+through a published container port, set `HOST=0.0.0.0`, but only on a network you
+trust. The Docker image is not affected by `HOST`, because gunicorn sets its own
+listen address there.
 
 ### IAM Permissions
 
