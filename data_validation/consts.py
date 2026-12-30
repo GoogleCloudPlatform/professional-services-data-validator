@@ -261,6 +261,9 @@ MAX_CONCAT_COLUMNS_DEFAULTS = {
     "oracle": 125,
     # Preventing: cannot pass more than 100 arguments to a function
     "postgres": 99,
+    # Preventing: target lists can have at most 1664 entries
+    # Each column is selected up to 5 times (column, cast, ifnull, rstrip, upper).
+    "spanner_postgres": 150,
     # Minimizing risk of: [Error 3556] Too many columns defined for this table.
     "teradata": 500,
 }

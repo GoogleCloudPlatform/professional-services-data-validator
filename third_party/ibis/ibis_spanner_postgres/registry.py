@@ -222,7 +222,12 @@ def _strftime(t, op):
 
 
 def _literal(t, op):
-    """Format literals for Spanner PG, attaching UTC offset to timestamp literals."""
+    """Format literals for Spanner PG, attaching UTC offset to timestamp literals.
+
+    Timestamps are untyped strings that Spanner PG converts to the type of the column they
+    are compared with. TIMESTAMPTZ '...' counts as a type cast and a statement can have at
+    most 1000 of those, which random row sampling on a timestamp key exceeds.
+    """
     value = op.value
     if value is None:
         return sa.null()
@@ -231,7 +236,7 @@ def _literal(t, op):
             value = value.replace(tzinfo=datetime.timezone.utc)
         else:
             value = value.astimezone(datetime.timezone.utc)
-        return sa.literal_column(f"TIMESTAMPTZ '{value.isoformat(sep=' ')}'")
+        return sa.literal_column(f"'{value.isoformat(sep=' ')}'")
     return pg_registry._literal(t, op)
 
 

@@ -727,7 +727,7 @@ def test_row_validation_comp_fields_binary_values_to_bigquery():
 )
 def test_row_validation_many_columns():
     """Spanner PostgreSQL dvt_many_cols row validation (400 columns)."""
-    row_validation_many_columns_test()
+    row_validation_many_columns_test(expected_config_managers=3)
 
 
 @mock.patch(
@@ -840,7 +840,9 @@ def test_varchar_pk_query_row_validation_to_bigquery():
 )
 def test_custom_query_row_validation_many_columns():
     """Spanner PostgreSQL dvt_many_cols custom-query row validation."""
-    row_validation_many_columns_test(validation_type="custom-query")
+    row_validation_many_columns_test(
+        validation_type="custom-query", expected_config_managers=3
+    )
 
 
 ############################

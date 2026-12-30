@@ -98,6 +98,8 @@ def test_standard_dev_sample_uses_numeric_algebraic_formula():
     assert "CASE WHEN (count(CAST(t0.d AS TEXT)) > 1)" in sql
     assert "sum(CAST(t0.d AS NUMERIC) * CAST(t0.d AS NUMERIC))" in sql
     assert "sum(CAST(t0.d AS NUMERIC)) * sum(CAST(t0.d AS NUMERIC))" in sql
+    # Dividing more than once loses precision on large values that are close together.
+    assert sql.count(" / ") == 1
     assert "greatest(" in sql
     assert "AS DOUBLE PRECISION" in sql
     assert "sqrt(" in sql
@@ -237,7 +239,7 @@ def test_literal_naive_datetime_attaches_utc():
     )
     sql = _compile(expr)
 
-    assert "TIMESTAMPTZ '2020-01-02 03:04:05+00:00'" in sql
+    assert "t0.ts = '2020-01-02 03:04:05+00:00'" in sql
 
 
 def test_literal_aware_datetime_converts_to_utc_with_microseconds():
@@ -246,7 +248,22 @@ def test_literal_aware_datetime_converts_to_utc_with_microseconds():
     expr = TABLE.filter(TABLE.ts == dt_val).select(TABLE.id)
     sql = _compile(expr)
 
-    assert "TIMESTAMPTZ '2020-01-02 03:04:05.123456+00:00'" in sql
+    assert "t0.ts = '2020-01-02 03:04:05.123456+00:00'" in sql
+
+
+def test_literal_datetime_isin_has_no_type_casts():
+    """Spanner PG rejects more than 1000 type casts, random row sampling can exceed that."""
+    values = [datetime.datetime(2020, 1, 1), datetime.datetime(2020, 1, 2)]
+    sql = _compile(TABLE.filter(TABLE.ts.isin(values)).select(TABLE.id))
+
+    assert "IN ('2020-01-01 00:00:00+00:00', '2020-01-02 00:00:00+00:00')" in sql
+    assert "TIMESTAMPTZ" not in sql
+
+
+def test_literal_string_backslash_is_not_doubled():
+    sql = _compile(TABLE.filter(TABLE.s.isin([r"dir\file"])).select(TABLE.id))
+
+    assert r"IN ('dir\file')" in sql
 
 
 def test_literal_null_timestamp():
