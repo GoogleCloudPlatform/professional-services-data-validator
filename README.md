@@ -79,6 +79,10 @@ to learn more about how DVT uses the CLI to generate SQL queries.
 
 Note that we do not support nested or complex columns for column or row validations.
 
+With `--format csv`, consecutive validations with the same columns share one header when run sequentially.
+Each command or config file starts a new report.
+If `--filter-status` removes every row, the report still contains its header.
+
 #### Column Validations
 
 Below is the command syntax for column validations. To run a grouped column
@@ -324,6 +328,10 @@ Below is the syntax for schema validations. These can be used to compare case in
 types between source and target.
 
 Note: An exclamation point before a data type (`!string`) signifies the column is non-nullable or required.
+
+A decimal column also passes, with a warning, when the target type is larger and holds every source value. It needs
+at least as many digits on both sides of the decimal point: `decimal(10,2)` fits in `decimal(38,9)`, but
+`decimal(38,2)` does not. Use `--allow-list` to accept a smaller target type.
 
 ```
 data-validation

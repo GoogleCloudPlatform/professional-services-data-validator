@@ -15,6 +15,7 @@
 import re
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import mssql
 
 from ibis.backends.base.sql.alchemy import (
     get_sqla_table,
@@ -227,16 +228,24 @@ def sa_whitespace_rstrip(t, op):
     return sa.func.rtrim(sa.cast(sa_arg, sa.VARCHAR(length=None)))
 
 
+def _is_money(arg) -> bool:
+    """Return True if a translated expression has a SQL Server money data type."""
+    return isinstance(arg.type, (mssql.MONEY, mssql.SMALLMONEY))
+
+
 def sa_format_mean(translator, op):
     """Calculate the average aggregation.
 
-    Casts integer inputs to FLOAT to prevent integer truncation. Leaves other
-    types unchanged to preserve precision (e.g., Decimals).
+    Casts integer inputs to FLOAT to prevent integer truncation. Casts money inputs
+    to NUMERIC because AVG(money) returns money, which has only 4 decimal places.
+    Leaves other types unchanged to preserve precision (e.g., Decimals).
     """
     arg = translator.translate(op.arg)
 
     if op.arg.output_dtype.is_integer():
         return sa.func.avg(sa.cast(arg, sa.FLOAT))
+    elif _is_money(arg):
+        return sa.func.avg(sa.cast(arg, sa.NUMERIC(38, 14)))
     return sa.func.avg(arg)
 
 
@@ -244,10 +253,14 @@ def sa_format_sum(translator, op):
     """Calculate the sum aggregation for SQL Server.
 
     Casts integer inputs to BIGINT to prevent 32-bit integer arithmetic overflow (Error 8115).
-    Leaves non-integer types (e.g., Decimals, Floats) unchanged to preserve precision.
+    Casts money inputs to NUMERIC because SUM(money) returns money, which overflows above
+    922,337,203,685,477.5807.
+    Leaves other types (e.g., Decimals, Floats) unchanged to preserve precision.
     """
     arg = translator.translate(op.arg)
 
     if op.arg.output_dtype.is_integer():
         return sa.func.sum(sa.cast(arg, sa.BIGINT))
+    elif _is_money(arg):
+        return sa.func.sum(sa.cast(arg, sa.NUMERIC(38, 4)))
     return sa.func.sum(arg)

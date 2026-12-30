@@ -350,8 +350,6 @@ def test_schema_validation_ss_types_to_bigquery():
             # BigQuery does not have a float32 type.
             "float32:float64"
         ),
-        # TODO money types are being identified as integers - issue-1582
-        exclusion_columns="col_money,col_smallmoney",
     )
 
 
@@ -484,16 +482,23 @@ def test_column_validation_ss_types_to_bigquery():
             "id",
             # Excluded col_float32 because BigQuery does not have a float32 type.
             "col_float32",
-            # TODO Remove money types from exclude list below when working on - issue-1582
-            "col_money",
-            "col_smallmoney",
             "col_ntext",
         )
     ]
     avg_cols = [
         _
         for _ in cols
-        if _ in ("id", "col_int1", "col_int2", "col_int4", "col_int8", "col_dec")
+        if _
+        in (
+            "id",
+            "col_int1",
+            "col_int2",
+            "col_int4",
+            "col_int8",
+            "col_dec",
+            "col_money",
+            "col_smallmoney",
+        )
     ]
     column_validation_test(
         tc="bq-conn",
@@ -726,9 +731,6 @@ def test_row_validation_comp_fields_ss_types_to_bigquery():
                 "id",
                 # Excluded col_float32 because BigQuery does not have a float32 type.
                 "col_float32",
-                # TODO Remove money types from exclude list when working on - issue-1582
-                "col_money",
-                "col_smallmoney",
             )
         ]
     )
@@ -754,9 +756,6 @@ def test_row_validation_ss_types_to_bigquery():
                 "id",
                 # Excluded col_float32 because BigQuery does not have a float32 type.
                 "col_float32",
-                # TODO Remove money types from exclude list when working on - issue-1582
-                "col_money",
-                "col_smallmoney",
             )
         ]
     )

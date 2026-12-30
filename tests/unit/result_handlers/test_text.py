@@ -83,6 +83,22 @@ def test_result_handler_uses_serialized_output(module_under_test):
     mock_print.assert_called_once_with(result_handler._get_formatted(result_df))
 
 
+def test_csv_output_skips_empty_results_and_preserves_column_order(
+    module_under_test, capsys
+):
+    output = module_under_test.CsvOutput()
+    result = DataFrame({"name": ["a,b"], "status": ["fail"]})
+    output.write(result)
+    output.write(result.iloc[:0])
+    output.write(result[["status", "name"]])
+    assert capsys.readouterr().out.splitlines() == [
+        "name,status",
+        '"a,b",fail',
+        "status,name",
+        'fail,"a,b"',
+    ]
+
+
 def test_basic_result_handler_filtered_results(module_under_test):
     """Test basic handler executes and shows only failed records"""
     result_df = DataFrame(SAMPLE_RESULT_DATA, columns=SAMPLE_RESULT_COLUMNS)
