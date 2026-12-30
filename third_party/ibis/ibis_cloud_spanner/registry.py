@@ -25,6 +25,7 @@ from third_party.ibis.ibis_addon.literals import (
 
 _registry = OPERATION_REGISTRY.copy()
 
+
 def _compiles_strftime(translator, op):
     """Timestamp formatting."""
     arg = op.arg
