@@ -329,6 +329,10 @@ types between source and target.
 
 Note: An exclamation point before a data type (`!string`) signifies the column is non-nullable or required.
 
+A decimal column also passes, with a warning, when the target type is larger and holds every source value. It needs
+at least as many digits on both sides of the decimal point: `decimal(10,2)` fits in `decimal(38,9)`, but
+`decimal(38,2)` does not. Use `--allow-list` to accept a smaller target type.
+
 ```
 data-validation
   [--verbose or -v ]

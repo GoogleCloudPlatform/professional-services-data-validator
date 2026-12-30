@@ -366,7 +366,10 @@ def string_val(st):
 
 
 def validate_typeb_vals(source, target):
-    if source[0] > target[0] or source[1] > target[1]:
+    # precision - scale is the number of digits before the decimal point. A target with
+    # a higher precision can still hold fewer of them: decimal(38,9) holds 29 and
+    # decimal(38,2) holds 36.
+    if source[0] - source[1] > target[0] - target[1] or source[1] > target[1]:
         return False, True
     elif source[0] == target[0] and source[1] == target[1]:
         return False, False
@@ -391,6 +394,9 @@ def parse_n_validate_datatypes(source, target) -> tuple:
     if "(" in source and "(" in target:
         typeb_source = get_typeb_numeric_sustr(source)
         typeb_target = get_typeb_numeric_sustr(target)
+        if (-1, -1) in (typeb_source, typeb_target):
+            # Not both decimals, e.g. timestamp(6) and decimal(10,2).
+            return False, False
         higher_precision, lower_precision = validate_typeb_vals(
             typeb_source, typeb_target
         )
