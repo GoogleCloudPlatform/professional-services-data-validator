@@ -30,6 +30,12 @@ from third_party.ibis.ibis_cloud_spanner.compiler import SpannerCompiler
             "%Y-%m-%d %H:%M:%S",
             "FORMAT_TIMESTAMP('%E4Y-%m-%d %H:%M:%S', t0.`id`, 'UTC')",
         ),
+        # A timestamp without a timezone is formatted in UTC.
+        (
+            dt.Timestamp(),
+            "%Y-%m-%d %H:%M:%S",
+            "FORMAT_TIMESTAMP('%E4Y-%m-%d %H:%M:%S', t0.`id`, 'UTC')",
+        ),
         (dt.date, "%Y-%m-%d", "FORMAT_DATE('%E4Y-%m-%d', t0.`id`)"),
     ],
 )

@@ -25,35 +25,23 @@ from third_party.ibis.ibis_addon.literals import (
 
 _registry = OPERATION_REGISTRY.copy()
 
-STRFTIME_FORMAT_FUNCTIONS = {
-    dt.date: "DATE",
-    dt.Timestamp(timezone="UTC"): "TIMESTAMP",
-}
-
-
 def _compiles_strftime(translator, op):
     """Timestamp formatting."""
     arg = op.arg
     format_str = op.format_str
     arg_type = arg.dtype
-    # NOT NULL columns have a different Ibis type, ignore nullability in the lookup.
-    strftime_format_func_name = STRFTIME_FORMAT_FUNCTIONS[arg_type.copy(nullable=True)]
+    if arg_type.is_date():
+        strftime_format_func_name = "DATE"
+    elif arg_type.is_timestamp():
+        strftime_format_func_name = "TIMESTAMP"
+    else:
+        raise ValueError(f"Unsupported type for strftime: {arg_type}")
     fmt_string = translator.translate(format_str)
     # Deal with issue 1181 due a GoogleSQL bug with dates before 1000 CE affects both date and timestamp types
     if format_str.value.startswith("%Y"):
         fmt_string = fmt_string.replace("%Y", "%E4Y", 1)
     arg_formatted = translator.translate(arg)
-    if isinstance(arg_type, dt.Timestamp) and arg_type.timezone is None:
-        # As per issue-767, fixes issue in Spanner where TIMESTAMP() function
-        # throws exception if column is already a TIMESTAMP
-        arg_formatted = arg_formatted.rstrip(")")
-        arg_formatted = arg_formatted.lstrip("TIMESTAMP(")
-        return "FORMAT_{}({}, {})".format(
-            strftime_format_func_name,
-            fmt_string,
-            arg_formatted,
-        )
-    elif isinstance(arg_type, dt.Timestamp):
+    if arg_type.is_timestamp():
         # As per issue-767, fixes issue in Spanner where TIMESTAMP() function
         # throws exception if column is already a TIMESTAMP
         arg_formatted = arg_formatted.rstrip(")")
@@ -62,12 +50,11 @@ def _compiles_strftime(translator, op):
             strftime_format_func_name,
             fmt_string,
             arg_formatted,
-            arg_type.timezone,
+            arg_type.timezone or "UTC",
         )
-    else:
-        return "FORMAT_{}({}, {})".format(
-            strftime_format_func_name, fmt_string, arg_formatted
-        )
+    return "FORMAT_{}({}, {})".format(
+        strftime_format_func_name, fmt_string, arg_formatted
+    )
 
 
 def _date_to_utc_timestamp(arg_formatted: str) -> str:
