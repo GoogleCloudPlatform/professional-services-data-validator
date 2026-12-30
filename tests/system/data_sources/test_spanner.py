@@ -826,9 +826,6 @@ def test_row_validation_uuid_comp_to_bigquery():
 )
 def test_row_validation_datetime_pk_to_bigquery():
     """Test datetime primary key join columns"""
-    pytest.skip(
-        "Skipping test_row_validation_datetime_pk_to_bigquery due to issue-1891."
-    )
     # TODO Remove use_random_row option below when issue-1445 is actioned.
     id_column_row_validation_test(
         "pso_data_validator.dvt_datetime_id",
