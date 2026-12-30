@@ -55,6 +55,7 @@ from tests.system.data_sources.common_functions import (
     schema_validation_test,
 )
 from tests.system.data_sources.test_bigquery import BQ_CONN
+from tests.system.data_sources.test_spanner_pg import SPANNER_PG_CONN
 
 # Local testing requires the Cloud SQL Proxy.
 # https://cloud.google.com/sql/docs/postgres/connect-admin-proxy
@@ -525,6 +526,8 @@ def mock_get_connection_config(*args):
         return CONN
     elif args[1] == "bq-conn":
         return BQ_CONN
+    elif args[1] == "spanner-pg-conn":
+        return SPANNER_PG_CONN
 
 
 @pytest.mark.parametrize(
@@ -1660,6 +1663,63 @@ def test_raw_column_metadata():
         )
     )
     assert raw_types == DVT_CORE_TYPES_RAW_DATA_TYPES
+
+
+##################################
+# SPANNER POSTGRESQL TARGET TESTS
+##################################
+# These tests need the Spanner PostgreSQL test database, see test_spanner_pg.py.
+# To skip them use: -k "not spanner_pg"
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_schema_validation_core_types_to_spanner_pg():
+    """PostgreSQL to Spanner PostgreSQL dvt_core_types schema validation"""
+    schema_validation_test(
+        tables="pso_data_validator.dvt_core_types",
+        tc="spanner-pg-conn",
+        allow_list=(
+            # All Spanner PostgreSQL integers are bigint.
+            "int16:int64,int32:int64,"
+            # Spanner PostgreSQL numeric has no precision or scale.
+            "decimal(20,0):decimal,decimal(38,0):decimal,decimal(10,2):decimal,"
+            # Spanner does not have a timezone-naive datetime type.
+            "timestamp:timestamp('UTC')"
+        ),
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_core_types_to_spanner_pg():
+    """PostgreSQL to Spanner PostgreSQL dvt_core_types column validation"""
+    cols = ",".join([_ for _ in DVT_CORE_TYPES_COLUMNS if _ != "id"])
+    column_validation_test(
+        tc="spanner-pg-conn",
+        tables="pso_data_validator.dvt_core_types",
+        sum_cols=cols,
+        min_cols=cols,
+        max_cols=cols,
+        avg_cols=cols,
+        std_cols=cols,
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_row_validation_core_types_to_spanner_pg():
+    """PostgreSQL to Spanner PostgreSQL dvt_core_types row validation"""
+    cols = ",".join([_ for _ in DVT_CORE_TYPES_COLUMNS if _ != "id"])
+    row_validation_test(
+        tables="pso_data_validator.dvt_core_types",
+        tc="spanner-pg-conn",
+        hash=cols,
+    )
 
 
 ####################

@@ -182,15 +182,8 @@ def test_column_validation_core_types_to_bigquery():
     """Spanner PostgreSQL to BigQuery dvt_core_types column validation."""
     # Excluded col_float32 because BigQuery does not have an exact same type and
     # float32/64 are lossy and cannot be compared.
-    # Excluded col_datetime because Spanner stores it as a timezone-aware TIMESTAMP
-    # (interpreted in America/Los_Angeles) while BigQuery stores naive DATETIME
-    # (see issue-1061).
     cols = ",".join(
-        [
-            _
-            for _ in DVT_CORE_TYPES_COLUMNS
-            if _ not in ("id", "col_float32", "col_datetime")
-        ]
+        [_ for _ in DVT_CORE_TYPES_COLUMNS if _ not in ("id", "col_float32")]
     )
     column_validation_test(
         tc="bq-conn",
@@ -430,9 +423,7 @@ def test_row_validation_core_types_to_bigquery():
     """Spanner PostgreSQL to BigQuery dvt_core_types row validation."""
     row_validation_test(
         tc="bq-conn",
-        # col_date and col_datetime are excluded for the same reason as test_spanner.py
-        # (issue-1061).
-        hash="col_int8,col_int16,col_int32,col_int64,col_dec_20,col_dec_38,col_dec_10_2,col_float32,col_float64,col_varchar_30,col_string,col_tstz",
+        hash="col_int8,col_int16,col_int32,col_int64,col_dec_20,col_dec_38,col_dec_10_2,col_float32,col_float64,col_varchar_30,col_string,col_date,col_datetime,col_tstz",
     )
 
 
@@ -487,13 +478,8 @@ def test_row_validation_comp_fields_core_types_to_bigquery():
     """Spanner PostgreSQL to BigQuery dvt_core_types row validation with --comparison-fields."""
     # Excluded col_float32 because BigQuery does not have an exact same type and
     # float32/64 are lossy and cannot be compared.
-    # Excluded col_datetime for the same reason as test_spanner.py (issue-1061).
     cols = ",".join(
-        [
-            _
-            for _ in DVT_CORE_TYPES_COLUMNS
-            if _ not in ("id", "col_float32", "col_datetime")
-        ]
+        [_ for _ in DVT_CORE_TYPES_COLUMNS if _ not in ("id", "col_float32")]
     )
     row_validation_test(
         tc="bq-conn",
