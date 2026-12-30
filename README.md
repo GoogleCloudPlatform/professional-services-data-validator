@@ -33,7 +33,7 @@ DVT supports the following connection types:
 *   [Oracle](docs/connections.md#oracle)
 *   [Postgres](docs/connections.md#postgres)
 *   [Redshift](docs/connections.md#redshift)
-*   [Spanner](docs/connections.md#google-spanner)
+*   [Spanner (GoogleSQL and PostgreSQL dialects)](docs/connections.md#google-spanner)
 *   [Snowflake](docs/connections.md#snowflake)
 *   [Sybase ASE](docs/connections.md#sybase)
 *   [Teradata](docs/connections.md#teradata)
@@ -328,6 +328,10 @@ Below is the syntax for schema validations. These can be used to compare case in
 types between source and target.
 
 Note: An exclamation point before a data type (`!string`) signifies the column is non-nullable or required.
+
+A decimal column also passes, with a warning, when the target type is larger and holds every source value. It needs
+at least as many digits on both sides of the decimal point: `decimal(10,2)` fits in `decimal(38,9)`, but
+`decimal(38,2)` does not. Use `--allow-list` to accept a smaller target type.
 
 ```
 data-validation

@@ -1559,3 +1559,24 @@ def test_print_validations_in_dir_empty_gcs_prefix(mock_list_gcs):
     with pytest.raises(ValueError, match="No validation YAML files found"):
         cli_tools.print_validations_in_dir(config_dir="gs://my-bucket/typo-dir")
     mock_list_gcs.assert_called_once_with("gs://my-bucket/typo-dir/")
+
+
+@pytest.mark.parametrize(
+    "option,source,target,expected",
+    [
+        (None, "spanner_postgres", "bigquery", 150),
+        (None, "bigquery", "spanner_postgres", 150),
+        # The lower of the two limits is used.
+        (None, "spanner_postgres", "postgres", 99),
+        # A user specified limit takes precedence.
+        (200, "spanner_postgres", "bigquery", 200),
+        (None, "bigquery", "bigquery", None),
+    ],
+)
+def test_max_concat_columns(option, source, target, expected):
+    source_client, target_client = mock.Mock(), mock.Mock()
+    source_client.name = source
+    target_client.name = target
+    assert (
+        cli_tools._max_concat_columns(option, source_client, target_client) == expected
+    )
