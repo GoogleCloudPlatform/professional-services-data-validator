@@ -101,7 +101,7 @@ def _standard_dev(t, op):
     else:
         raise ValueError(f"Unsupported StandardDev mode: {op.how!r}")
 
-    variance = (sum_sq - (sum_x * sum_x) / n) / denom
+    variance = (n * sum_sq - sum_x * sum_x) / (n * denom)
     return sa.case(
         (
             n > min_count,
