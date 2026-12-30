@@ -9,7 +9,7 @@
 - Row validations using `--comparison-fields` require at least one comparison column that is not a primary key. When all table columns are used as primary keys, you must use `--concat` or `--hash` to validate the rows.
 - Random row sampling uses IN lists to ensure the same data is pulled from the source and target systems. Higher random sample batch sizes increase the overhead on the query parser/planner for these systems. It is recommended to keep sample sizes below 10,000 rows.
 - Random row sampling on composite primary keys adds additional challenges. For systems that DO NOT support tuple in lists (for example `(key, key2) IN ((val1, val2), (val3, val4))`) DVT falls back to an ORs-of-ANDs strategy which has higher resource requirements on query parsers/planners. It is recommended to keep sample sizes below 1,000 rows.
-- Custom calculated fields only support a defined list of Ibis expressions, see [Custom Calculated Fields](../README.md#custom-calculated-fields). Not every supported expression is available on every SQL engine, for example `TimeValue.truncate` works on BigQuery but not on PostgreSQL.
+- Custom calculated fields only support a defined list of Ibis expressions; see [Custom Calculated Fields](../README.md#custom-calculated-fields). Not every supported expression is available on every SQL engine; for example, `TimeValue.truncate` works on BigQuery but not on PostgreSQL.
 
 ## BigQuery
 

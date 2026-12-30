@@ -934,9 +934,9 @@ shown below:
     - format_str: '%m%d%Y'
 ```
 
-The above block references the TimestampValue.strftime Ibis API expression, which DVT also accepts for date and time columns.
+The above block references the `TimestampValue.strftime` Ibis API expression, which DVT also accepts for date and time columns.
 
-Only the methods below are supported, any other `ibis_expr` value is rejected:
+Only the methods below are supported; any other `ibis_expr` value is rejected:
 
 | Class | Methods |
 |---|---|
@@ -949,6 +949,9 @@ Only the methods below are supported, any other `ibis_expr` value is rejected:
 
 The `Column` form of each class, for example `StringColumn`, is also supported. Not every method is
 available on every SQL engine.
+
+Existing configs that use the older `ibis.expr.api.` prefix still work, but use `ibis.expr.types.` in
+new ones.
 
 The deprecated Ibis methods `nullifzero` and `zeroifnull` are not supported. Use `nullif` with the
 parameter `null_if_expr: 0`, or `fillna` with the parameter `fill_value: 0`, instead.

@@ -15,7 +15,7 @@
 """Supported Ibis expressions for calculated fields of type "custom".
 
 The ibis_expr config value is only ever used as a lookup key. When adding a method below
-ensure it only builds an expression, many Ibis methods run queries or write files.
+ensure it only builds an expression; many Ibis methods run queries or write files.
 """
 
 from typing import Any, Callable
@@ -146,7 +146,7 @@ def resolve_custom_expression(ibis_expr: Any) -> Callable:
     if key not in SUPPORTED_EXPRESSIONS:
         raise exceptions.ValidationException(
             f"Unsupported ibis_expr for custom calculated field: {ibis_expr!r}\n"
-            "Use the form ibis.expr.types.<Class>.<method>, "
+            "Use the form ibis.expr.types.<Class>.<method>; "
             "supported classes and methods are:\n"
             f"{_supported_expressions_message()}"
         )

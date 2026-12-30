@@ -559,7 +559,7 @@ class CalculatedField(object):
     def custom(config, fields):
         """Returns a CalculatedField instance built for a supported custom ibis expression
         e.g. 'ibis.expr.types.StringValue.replace'. The supported expressions are listed in
-        data_validation/query_builder/custom_expressions.py, anything else is rejected.
+        data_validation/query_builder/custom_expressions.py; anything else is rejected.
 
         Args:
             config (dict): Calculated field config. The ibis_expr key is the custom ibis
