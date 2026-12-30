@@ -110,6 +110,8 @@ class SpannerPostgresBackend(BaseAlchemyBackend):
     # numeric_dollar avoids pyformat doubling '%' to '%%' in bound SQL literals
     # and modulo expressions.
     dialect = pg_dialect(paramstyle="numeric_dollar")
+    # SQLAlchemy sets this from the server on connect, which never happens here.
+    dialect._backslash_escapes = False
 
     def __init__(self):
         super().__init__()
