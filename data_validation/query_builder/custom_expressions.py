@@ -115,10 +115,17 @@ SUPPORTED_EXPRESSIONS.update(
 
 
 def _supported_expressions_message() -> str:
-    lines = [f"  any class below: {', '.join(GENERAL_METHODS)}"]
-    lines.extend(
-        f"  {class_name}: {', '.join(methods)}" if methods else f"  {class_name}"
-        for class_name, methods in CLASS_METHODS.items()
+    classes_by_methods = {}
+    for class_name, methods in CLASS_METHODS.items():
+        classes_by_methods.setdefault(methods, []).append(class_name)
+    general_only_classes = classes_by_methods.pop((), [])
+    lines = [
+        f"  {', '.join(class_names)}: {', '.join(methods)}"
+        for methods, class_names in classes_by_methods.items()
+    ]
+    lines.append(
+        f"  {', '.join(general_only_classes)} and all classes above: "
+        f"{', '.join(GENERAL_METHODS)}"
     )
     return "\n".join(lines)
 
@@ -128,6 +135,9 @@ def resolve_custom_expression(ibis_expr: Any) -> Callable:
 
     Args:
         ibis_expr: Config value, e.g. "ibis.expr.types.StringValue.replace".
+
+    Returns:
+        The unbound Ibis method, to be called with the column expression(s) first.
 
     Raises:
         ValidationException: If ibis_expr is not a supported expression.

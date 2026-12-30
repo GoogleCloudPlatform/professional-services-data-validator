@@ -80,12 +80,6 @@ def _custom_field(ibis_expr, fields, params=None):
     return CalculatedField.custom(config, fields)
 
 
-@pytest.mark.parametrize("ibis_expr", custom_expressions.SUPPORTED_EXPRESSIONS)
-def test_supported_expressions_exist_in_ibis(ibis_expr):
-    """Fails if an Ibis upgrade renames or removes a class or method."""
-    assert callable(custom_expressions.resolve_custom_expression(ibis_expr))
-
-
 @pytest.mark.parametrize(
     "class_name,method",
     [
@@ -95,13 +89,17 @@ def test_supported_expressions_exist_in_ibis(ibis_expr):
     ],
 )
 def test_supported_expressions_build_for_column_type(class_name, method):
-    """A method can exist through inheritance but still not work on the column type."""
+    """Fails if an Ibis upgrade renames or removes a class or method.
+
+    Also, a method can exist through inheritance but still not work on the column type.
+    """
     column = CLASS_COLUMNS[class_name.removesuffix("Value").removesuffix("Column")]
     if method == "truncate":
         params = {"unit": "h" if column == "t" else "D"}
     else:
         params = METHOD_PARAMS.get(method, {})
-    field = _custom_field(f"ibis.expr.types.{class_name}.{method}", [column], [params])
+    fields = [column, column] if method == "coalesce" else [column]
+    field = _custom_field(f"ibis.expr.types.{class_name}.{method}", fields, [params])
     assert field.compile(TABLE).get_name() == "calc"
 
 
@@ -226,7 +224,11 @@ def test_custom_unsupported_expressions(ibis_expr):
         _custom_field(ibis_expr, ["s"])
     message = str(exc_info.value)
     assert repr(ibis_expr) in message
-    assert "StringValue: replace, re_replace" in message
+    assert "  StringValue, StringColumn: replace, re_replace" in message
+    assert (
+        "  Value, Column, BooleanValue, BooleanColumn and all classes above: cast, fillna"
+        in message
+    )
 
 
 def test_custom_missing_expression():
