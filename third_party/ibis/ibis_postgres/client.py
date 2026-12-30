@@ -107,6 +107,10 @@ def _get_schema_using_query(self, query: str) -> sch.Schema:
 
 
 def _get_type(typestr: str) -> dt.DataType:
+    # A character column without a length, e.g. from a UNION of char(n) and text, is
+    # reported as bpchar, which Sqlglot does not recognise.
+    if typestr == "bpchar":
+        return dt.string
     try:
         return SqlglotPostgresType.from_string(typestr)
     except Exception:
