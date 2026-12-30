@@ -165,7 +165,7 @@ data-validation connections add
     [--secret-manager-type <None|GCP>]                  Secret Manager type (None, GCP)
     [--secret-manager-project-id SECRET_PROJECT_ID]     Secret Manager project ID
     --connection-name CONN_NAME Spanner                 Connection name
-    --project-id MY_PROJECT                             Project ID where BQ data resides
+    --project-id MY_PROJECT                             Project ID where Spanner data resides
     --instance-id MY_INSTANCE                           Spanner instance to connect to
     --database-id MY-DB                                 Spanner database (schema) to connect to
     [--google-service-account-key-path PATH_TO_SA_KEY]  (Deprecated) Path to SA key, use

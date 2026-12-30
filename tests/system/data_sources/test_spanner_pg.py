@@ -18,6 +18,7 @@ Test tables are defined in tests/resources/spanner_pg_test_tables.sql. They mirr
 the GoogleSQL Spanner test tables under the pso_data_validator schema.
 """
 
+from decimal import Decimal
 import json
 import os
 from unittest import mock
@@ -711,6 +712,21 @@ def test_row_validation_binary_pk_to_bigquery():
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
+def test_row_validation_decimal_pk_to_bigquery():
+    """Spanner PostgreSQL to BigQuery dvt_decimals row validation.
+    This is testing decimal primary key join columns.
+    """
+    row_validation_test(
+        tables="pso_data_validator.dvt_decimals",
+        hash="*",
+        primary_keys="col_dec_16_8",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
 def test_row_validation_comp_fields_binary_values_to_bigquery():
     """dvt_binary row validation with comparison fields."""
     row_validation_test(
@@ -829,6 +845,21 @@ def test_custom_query_row_validation_core_types_to_bigquery():
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
+def test_custom_query_row_validation_decimal_pk_to_bigquery():
+    """Spanner PostgreSQL to BigQuery dvt_decimals decimal primary key custom-query row validation."""
+    custom_query_validation_test(
+        validation_type="row",
+        source_query="select * from pso_data_validator.dvt_decimals",
+        target_query="select * from pso_data_validator.dvt_decimals",
+        hash="*",
+        primary_keys="col_dec_16_8",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
 def test_varchar_pk_query_row_validation_to_bigquery():
     """Test varchar primary keys on custom query."""
     id_column_query_row_validation_test("pso_data_validator.dvt_varchar_id")
@@ -864,6 +895,30 @@ def test_generate_and_run_partitions():
         partition_num=2,
         filters=None,
         expected_rows=32,
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_generate_partitions_large_decimal_keys():
+    """Test partitioning on a decimal key with Spanner PostgreSQL as the target.
+
+    The Spanner PostgreSQL id values have 29 digits, one fewer than BigQuery, so the
+    BigQuery source query shortens them to match.
+    """
+    partition_table_test(
+        sc="bq-conn",
+        expected_ids=[Decimal(f"{i}2345678901234567890123456789") for i in range(1, 6)],
+        tables="pso_data_validator.dvt_large_decimals",
+        pk="id",
+        filters=None,
+        comparison="--comparison-fields=col_data",
+        query_args=(
+            "-sq=SELECT CAST(SUBSTR(CAST(id AS STRING), 1, 29) AS NUMERIC) AS id, col_data FROM pso_data_validator.dvt_large_decimals",
+            "-tq=SELECT id, col_data FROM pso_data_validator.dvt_large_decimals",
+        ),
     )
 
 
@@ -930,15 +985,17 @@ def test_find_views_and_tables():
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
-def test_find_tables_same_connection():
-    """Spanner PostgreSQL to Spanner PostgreSQL find-tables, views are excluded by default."""
+def test_cli_find_tables():
+    """Spanner PostgreSQL to Spanner PostgreSQL find-tables across all schemas.
+
+    Views are excluded by default.
+    """
     parser = cli_tools.configure_arg_parser()
     args = parser.parse_args(
         [
             "find-tables",
             "-sc=mock-conn",
             "-tc=mock-conn",
-            "--allowed-schemas=pso_data_validator",
         ]
     )
     tables = json.loads(find_tables.find_tables_using_string_matching(args))
