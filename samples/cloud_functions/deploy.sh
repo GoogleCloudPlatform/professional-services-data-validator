@@ -5,14 +5,15 @@ export BUCKET=<BUCKET>
 export REGION=<REGION>
 export SERVICE_ACCOUNT=<SERVICE-ACCOUNT>
 
-cd samples/functions/
+cd samples/cloud_functions/
 
 zip -r data_validation.zip .
 gcloud storage cp data_validation.zip gs://${BUCKET}/
 
 gcloud functions deploy data-validation --region=${REGION} \
 	--entry-point=main \
-	--gen2 --runtime=python38 --trigger-http \
+	--gen2 --runtime=python312 --trigger-http \
+	--no-allow-unauthenticated \
 	--memory=512M \
 	--timeout=600s \
 	--source=gs://${BUCKET}/data_validation.zip \
