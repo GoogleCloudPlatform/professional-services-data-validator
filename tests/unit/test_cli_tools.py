@@ -1112,6 +1112,17 @@ def test_get_query_from_file(test_input: str):
     assert query == "SELECT * FROM bigquery-public-data.usa_names.usa_1910_2013"
 
 
+@pytest.mark.parametrize(
+    "file_content",
+    ["select 1;", "select 1;\n", "select 1; \n", "select 1;\t\n\n", "\nselect 1 ;\n"],
+)
+def test_get_query_from_file_semicolon(tmp_path, file_content: str):
+    """The trailing semicolon is removed, even with whitespace after it."""
+    query_file = tmp_path / "query.sql"
+    query_file.write_text(file_content)
+    assert cli_tools.get_query_from_file(str(query_file)).strip() == "select 1"
+
+
 def test_get_query_from_file_unreadable(tmp_path, caplog):
     """An unreadable query file should be logged with its path and reason."""
     missing_file = str(tmp_path / "missing.sql")
