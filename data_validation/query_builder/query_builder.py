@@ -17,6 +17,7 @@ import decimal
 import logging
 import ibis
 from data_validation import clients, consts
+from data_validation.query_builder.custom_expressions import resolve_custom_expression
 from data_validation.util import list_to_sublists
 from ibis.expr.types import StringScalar
 from third_party.ibis.ibis_addon import api, operations
@@ -560,16 +561,21 @@ class CalculatedField(object):
 
     @staticmethod
     def custom(config, fields):
-        """Returns a CalculatedField instance built for any custom ibis expression
-        e.g. 'ibis.expr.types.StringValue.replace'. For a list of supported functions,
-        see https://github.com/ibis-project/ibis/blob/1.4.0/ibis/expr/api.py
+        """Returns a CalculatedField instance built for a supported custom ibis expression
+        e.g. 'ibis.expr.types.StringValue.replace'. The supported expressions are listed in
+        data_validation/query_builder/custom_expressions.py; anything else is rejected.
+
         Args:
-            expr (Str): A custom ibis expression to be used as a calc field
+            config (dict): Calculated field config. The ibis_expr key is the custom ibis
+                expression and the optional params key has its arguments
+            fields (list): List of fields to pass to the expression
         """
         ibis_expr = config.get(consts.CONFIG_CUSTOM_IBIS_EXPR)
         expr_params = config.get(consts.CONFIG_CUSTOM_PARAMS, [])
         params = {k: v for d in expr_params for k, v in d.items()}
-        return CalculatedField(eval(ibis_expr), config, fields, **params)
+        return CalculatedField(
+            resolve_custom_expression(ibis_expr), config, fields, **params
+        )
 
     def _compile_fields(self, ibis_table, fields):
         compiled_fields = []
