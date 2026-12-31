@@ -363,7 +363,8 @@ validations:
 #### Sample Row Validation YAML with Custom Calc Field
 
 This is a comparison field validation where DVT will first apply the
-calculated field and then value compare the result.
+calculated field and then value compare the result. See
+[Custom Calculated Fields](../README.md#custom-calculated-fields) for the supported `ibis_expr` values.
 
 ```yaml
 result_handler: {}
