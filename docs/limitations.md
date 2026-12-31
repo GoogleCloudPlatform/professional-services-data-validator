@@ -2,6 +2,9 @@
 
 ## General
 
+
+- When comparing aggregates (sum, min, max), if the user does not specify a percentage threshold and the comparison can be exact (e.g. int vs int or decimal), we assume the user means exact comparison. So, if one engine returns DECIMAL 9000000700 and another engine returns INT 9000000699, the values are not the same, the valiation is marked FAIL. If one of the engines returns a float value and the percentage differences is less than the threshold [0.000006](../data_validation/consts.py#L185) (e.g. DECIMAL 9000000700 and FLOAT 9000000699.0), the validation is marked SUCCESS.
+- The aggregate standard deviation is a special case as there are different ways to calculate this aggregate. If the standard deviations are less than [0.0001](../data_validation/consts.py#L188) different, they will be considered the same and the validation will be successful.
 - Floating-point data types, e.g. Float and Double, are inexact by nature. Validations that involve conversion of floating-point data to string, e.g. `--hash` and `--concat`, can be problematic.
 - Row validations using `--comparison-fields` require at least one comparison column that is not a primary key. When all table columns are used as primary keys, you must use `--concat` or `--hash` to validate the rows.
 - Random row sampling uses IN lists to ensure the same data is pulled from the source and target systems. Higher random sample batch sizes increase the overhead on the query parser/planner for these systems. It is recommended to keep sample sizes below 10,000 rows.
@@ -39,6 +42,21 @@
 
 - Requires the `snowflake-sqlalchemy` package to be installed as an extra dependency.
 
+## Spanner
+
+- Spanner does not support the `ROW_NUMBER()` window function. At the current time this prevents Spanner from being the source table in a `generate-table-partitions` command. A simple workaround is to flip the source and target connections. See [issue-1059](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1059) for details.
+- Spanner `TIMESTAMP` values have nanosecond precision but DVT compares them with microsecond precision, digits below a microsecond are ignored.
+
+### Spanner PostgreSQL dialect
+
+- Spanner PostgreSQL has no SQL function to convert binary values to or from hex. Binary (`bytea`) primary keys and binary columns in `--hash` or `--concat` are not supported. Binary columns can be compared with `--comparison-fields`.
+- `NUMERIC` values that are `NaN`, or need more than 76 digits, cannot be represented and fail with an error naming the column.
+- `NUMERIC` columns have no precision or scale, so schema validation against a `decimal(p,s)` column needs an `--allow-list` entry, for example `--allow-list=decimal:decimal(38,9)`.
+- Random row sampling (`--use-random-row`) on a composite primary key fails above 50 rows, which includes the default batch size. Use `--random-row-batch-size=50` to avoid this. Spanner PostgreSQL rejects more than 50 key tuples in one IN list, and more than 1000 functions in one query.
+- `--bit_xor` is not supported because Spanner PostgreSQL has no `bit_xor` function.
+- Timestamps without a UTC offset in `--filters` and custom queries are interpreted by Spanner PostgreSQL as America/Los_Angeles time. Include an offset, for example `created_at >= '2024-01-01 00:00:00+00'`.
+- Custom queries are wrapped in a subquery, and Spanner PostgreSQL rejects `WITH` and `VALUES` inside a subquery. Custom queries using a `WITH` clause or `VALUES` list are not supported.
+
 ## SQL Server
 
 - Requires the `pyodbc` package to be installed as an extra dependency plus an OS level ODBC driver manager and client.
@@ -50,7 +68,7 @@
 
 ## Sybase ASE
 
-- Requires the `sqlalchemy_sybase` package to be installed as an extra dependency plus an OS level ODBC driver manager and client.
+- Requires the `sqlalchemy_sybase` package to be installed as an extra dependency plus an OS level ODBC driver manager and client. Due to [Issue 1914](https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1914), you may have to use a pyodbc version less than 5.4
 - Sybase ASE does not have a SHA-256 hash function, therefore row validations much use `--comparison-fields` or `--concat` only.
 - Sybase ASE does not have a function to "right trim" all whitespace, only spaces, therefore any validations relying on removal of trailing white space may encounter issues.
 - The `text` data type is not currently supported because many Sybase ASE SQL functions do not support the data type.

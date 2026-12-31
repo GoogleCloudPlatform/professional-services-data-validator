@@ -36,7 +36,8 @@ from data_validation.query_builder import random_row_builder
 from data_validation.query_builder.query_builder import QueryBuilder
 from data_validation.result_handlers.bigquery import BQRH_WRITE_MESSAGE
 from tests.system.data_sources.common_functions import (
-    generate_and_run_table_partitions_test,
+    DVT_LARGE_DECIMAL_IDS,
+    connections_add_test,
     partition_table_test,
     partition_query_test,
     row_validation_many_columns_test,
@@ -51,7 +52,6 @@ from tests.system.result_handlers.test_bigquery import create_bigquery_results_t
 
 PROJECT_ID = os.environ["PROJECT_ID"]
 TEST_BUCKET = os.environ.get("TEST_BUCKET", PROJECT_ID)
-os.environ[consts.ENV_DIRECTORY_VAR] = f"gs://{TEST_BUCKET}/integration_tests/"
 BQ_CONN = {
     consts.SOURCE_TYPE: consts.SOURCE_TYPE_BIGQUERY,
     consts.PROJECT_ID: PROJECT_ID,
@@ -311,7 +311,7 @@ CLI_WILDCARD_COLUMN_ARGS = [
     "--config-file",
     CLI_CONFIG_FILE,
 ]
-EXPECTED_NUM_YAML_LINES_WILDCARD = 162
+EXPECTED_NUM_YAML_LINES_WILDCARD = 155
 
 CLI_TIMESTAMP_MIN_MAX_ARGS = [
     "validate",
@@ -349,7 +349,7 @@ CLI_TIMESTAMP_SUM_AVG_BITXOR_ARGS = [
     "--config-file",
     CLI_CONFIG_FILE,
 ]
-EXPECTED_NUM_YAML_LINES_TIMESTAMP_SUM_AVG_BITXOR = 54
+EXPECTED_NUM_YAML_LINES_TIMESTAMP_SUM_AVG_BITXOR = 53
 
 CLI_BQ_DATETIME_SUM_AVG_BITXOR_ARGS = [
     "validate",
@@ -369,7 +369,7 @@ CLI_BQ_DATETIME_SUM_AVG_BITXOR_ARGS = [
     "--config-file",
     CLI_CONFIG_FILE,
 ]
-EXPECTED_NUM_YAML_LINES_BQ_DATETIME_SUM_AVG_BITXOR = 54
+EXPECTED_NUM_YAML_LINES_BQ_DATETIME_SUM_AVG_BITXOR = 53
 
 CLI_FIND_TABLES_ARGS = [
     "find-tables",
@@ -428,6 +428,12 @@ TEST_JSON_VALIDATION_CONFIG = {
 }
 
 
+@pytest.fixture(autouse=True)
+def use_local_conn_home(monkeypatch, tmp_path):
+    """Store connections in a local temp directory, unless a test sets its own."""
+    monkeypatch.setenv(consts.ENV_DIRECTORY_VAR, str(tmp_path))
+
+
 def test_count_validator():
     validator = data_validation.DataValidation(CONFIG_COUNT_VALID, verbose=True)
     df = validator.execute()
@@ -472,7 +478,10 @@ def test_grouped_count_validator():
     partitions = frozenset(df[consts.GROUP_BY_COLUMNS])
     assert len(rows) == len(partitions)
     assert len(rows) > 1
-    assert df[consts.SOURCE_AGG_VALUE].sum() == df[consts.TARGET_AGG_VALUE].sum()
+    assert (
+        df[consts.SOURCE_AGG_VALUE].astype(float).sum()
+        == df[consts.TARGET_AGG_VALUE].astype(float).sum()
+    )
 
     for _, row in rows:
         assert float(row[consts.SOURCE_AGG_VALUE]) > 0
@@ -493,9 +502,12 @@ def test_numeric_types():
     "data_validation.state_manager.StateManager.get_connection_config",
     return_value=BQ_CONN,
 )
-def test_cli_store_yaml_then_run_gcs(mock_conn):
+def test_cli_store_yaml_then_run_gcs(mock_conn, monkeypatch):
     """Test storing and retrieving validation YAMLs in GCS."""
-    # Store BQ Connection
+    # Store BQ Connection in GCS
+    monkeypatch.setenv(
+        consts.ENV_DIRECTORY_VAR, f"gs://{TEST_BUCKET}/integration_tests/"
+    )
     _store_bq_conn()
 
     # Build validation and store to file
@@ -690,10 +702,6 @@ def test_bq_datetime_sum_avg_bitxor_column_agg_yaml():
 
 def _test_cli_yaml_local_runner(cli_args, num_yaml_lines):
     """Test storing column validation YAML."""
-    # Unset GCS env var so that YAML is saved locally
-    gcs_path = os.environ[consts.ENV_DIRECTORY_VAR]
-    os.environ[consts.ENV_DIRECTORY_VAR] = ""
-
     # Store BQ Connection
     _store_bq_conn()
 
@@ -707,8 +715,6 @@ def _test_cli_yaml_local_runner(cli_args, num_yaml_lines):
         assert len(yaml_file.readlines()) == num_yaml_lines
 
     os.remove(yaml_file_path)
-    # Re-set GCS env var
-    os.environ[consts.ENV_DIRECTORY_VAR] = gcs_path
 
 
 def test_timestamp_aggs():
@@ -745,11 +751,11 @@ def test_random_row_query_builder():
         QueryBuilder([], [], [], [], [], None),
     )
 
-    random_rows = bq_client.execute(query)
+    random_rows = bq_client.to_pyarrow(query)
 
     assert query.compile() == EXPECTED_RANDOM_ROW_QUERY
-    assert len(random_rows["station_id"]) == 10
-    assert list(random_rows["station_id"]) != [
+    assert random_rows.num_rows == 10
+    assert random_rows["station_id"].to_pylist() != [
         4683,
         4676,
         4675,
@@ -1155,31 +1161,21 @@ def test_custom_query(mock_conn):
     assert result_df.source_agg_value.equals(result_df.target_agg_value)
 
 
-# Expected result from partitioning table on 3 keys, 9 partitions
-EXPECTED_PARTITION_FILTER = [
-    [
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` < 'ALG001' ) OR ( ( `course_id` = 'ALG001' ) AND ( ( `quarter_id` < 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` < CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` < TRUE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'ALG001' ) OR ( ( `course_id` = 'ALG001' ) AND ( ( `quarter_id` > 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` > CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` >= TRUE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'ALG002  t0.' ) OR ( ( `course_id` = 'ALG002  t0.' ) AND ( ( `quarter_id` < 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` < CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` < TRUE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'ALG002  t0.' ) OR ( ( `course_id` = 'ALG002  t0.' ) AND ( ( `quarter_id` > 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` > CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` >= TRUE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'ALG003' ) OR ( ( `course_id` = 'ALG003' ) AND ( ( `quarter_id` < 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` < CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` < FALSE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'ALG003' ) OR ( ( `course_id` = 'ALG003' ) AND ( ( `quarter_id` > 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` > CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` >= FALSE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'ALG004' ) OR ( ( `course_id` = 'ALG004' ) AND ( ( `quarter_id` < 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` < CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` < FALSE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'ALG004' ) OR ( ( `course_id` = 'ALG004' ) AND ( ( `quarter_id` > 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` > CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` >= FALSE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'St. Edward\\'\\'s' ) OR ( ( `course_id` = 'St. Edward\\'\\'s' ) AND ( ( `quarter_id` < 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` < CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` < TRUE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'St. Edward\\'\\'s' ) OR ( ( `course_id` = 'St. Edward\\'\\'s' ) AND ( ( `quarter_id` > 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` > CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` >= TRUE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'St. John\\'\\'s' ) OR ( ( `course_id` = 'St. John\\'\\'s' ) AND ( ( `quarter_id` < 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` < CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` < TRUE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'St. John\\'\\'s' ) OR ( ( `course_id` = 'St. John\\'\\'s' ) AND ( ( `quarter_id` > 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` > CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` >= TRUE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'St. Jude\\'\\'s' ) OR ( ( `course_id` = 'St. Jude\\'\\'s' ) AND ( ( `quarter_id` < 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` < CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` < FALSE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'St. Jude\\'\\'s' ) OR ( ( `course_id` = 'St. Jude\\'\\'s' ) AND ( ( `quarter_id` > 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` > CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` >= FALSE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'St. Paul\\'\\'s' ) OR ( ( `course_id` = 'St. Paul\\'\\'s' ) AND ( ( `quarter_id` < 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` < CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` < FALSE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'St. Paul\\'\\'s' ) OR ( ( `course_id` = 'St. Paul\\'\\'s' ) AND ( ( `quarter_id` > 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` > CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` >= FALSE ) ) ) ) ) ) ) ) )",
-    ],
-    [
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` < 'ALG001' ) OR ( ( `course_id` = 'ALG001' ) AND ( ( `quarter_id` < 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` < CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` < TRUE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'ALG001' ) OR ( ( `course_id` = 'ALG001' ) AND ( ( `quarter_id` > 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` > CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` >= TRUE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'ALG002  t0.' ) OR ( ( `course_id` = 'ALG002  t0.' ) AND ( ( `quarter_id` < 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` < CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` < TRUE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'ALG002  t0.' ) OR ( ( `course_id` = 'ALG002  t0.' ) AND ( ( `quarter_id` > 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` > CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` >= TRUE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'ALG003' ) OR ( ( `course_id` = 'ALG003' ) AND ( ( `quarter_id` < 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` < CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` < FALSE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'ALG003' ) OR ( ( `course_id` = 'ALG003' ) AND ( ( `quarter_id` > 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` > CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` >= FALSE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'ALG004' ) OR ( ( `course_id` = 'ALG004' ) AND ( ( `quarter_id` < 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` < CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` < FALSE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'ALG004' ) OR ( ( `course_id` = 'ALG004' ) AND ( ( `quarter_id` > 5678 ) OR ( ( `quarter_id` = 5678 ) AND ( ( `recd_timestamp` > CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('2023-08-23' AS DATE) ) OR ( ( `registration_date` = CAST('2023-08-23' AS DATE) ) AND ( `approved` >= FALSE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'St. Edward\\'\\'s' ) OR ( ( `course_id` = 'St. Edward\\'\\'s' ) AND ( ( `quarter_id` < 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` < CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` < TRUE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'St. Edward\\'\\'s' ) OR ( ( `course_id` = 'St. Edward\\'\\'s' ) AND ( ( `quarter_id` > 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` > CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` >= TRUE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'St. John\\'\\'s' ) OR ( ( `course_id` = 'St. John\\'\\'s' ) AND ( ( `quarter_id` < 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` < CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` < TRUE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'St. John\\'\\'s' ) OR ( ( `course_id` = 'St. John\\'\\'s' ) AND ( ( `quarter_id` > 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` > CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-26 16:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` >= TRUE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'St. Jude\\'\\'s' ) OR ( ( `course_id` = 'St. Jude\\'\\'s' ) AND ( ( `quarter_id` < 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` < CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` < FALSE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'St. Jude\\'\\'s' ) OR ( ( `course_id` = 'St. Jude\\'\\'s' ) AND ( ( `quarter_id` > 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` > CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` >= FALSE ) ) ) ) ) ) ) ) ) AND ( ( `course_id` < 'St. Paul\\'\\'s' ) OR ( ( `course_id` = 'St. Paul\\'\\'s' ) AND ( ( `quarter_id` < 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` < CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` < CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` < FALSE ) ) ) ) ) ) ) ) )",
-        " ( quarter_id <> 1111 ) AND ( ( `course_id` > 'St. Paul\\'\\'s' ) OR ( ( `course_id` = 'St. Paul\\'\\'s' ) AND ( ( `quarter_id` > 1234 ) OR ( ( `quarter_id` = 1234 ) AND ( ( `recd_timestamp` > CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) OR ( ( `recd_timestamp` = CAST('2023-08-27 15:00:00+00:00' AS TIMESTAMP) ) AND ( ( `registration_date` > CAST('1969-07-20' AS DATE) ) OR ( ( `registration_date` = CAST('1969-07-20' AS DATE) ) AND ( `approved` >= FALSE ) ) ) ) ) ) ) ) )",
-    ],
-]
+@pytest.mark.parametrize(
+    "rows_per_partition,expected_partition_sizes",
+    [(10, [10, 10, 10, 2]), (8, [8, 8, 8, 8]), (32, [32])],
+)
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    return_value=BQ_CONN,
+)
+def test_generate_partitions_rows_per_partition(
+    mock_conn, rows_per_partition, expected_partition_sizes
+):
+    partition_table_test(
+        rows_per_partition=rows_per_partition,
+        expected_partition_sizes=expected_partition_sizes,
+    )
 
 
 @mock.patch(
@@ -1189,11 +1185,25 @@ EXPECTED_PARTITION_FILTER = [
 def test_generate_partitions(mock_conn, tmp_path: pathlib.Path):
     """Test generate partitions on BigQuery, first on table, then on custom query"""
     partition_table_test(
-        EXPECTED_PARTITION_FILTER,
+        expected_rows=32,
     )
     partition_query_test(
-        EXPECTED_PARTITION_FILTER,
         tmp_path,
+        expected_rows=32,
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    return_value=BQ_CONN,
+)
+def test_generate_partitions_large_decimal_pk(mock_conn):
+    partition_table_test(
+        pk="id",
+        tables="pso_data_validator.dvt_large_decimals",
+        filters=None,
+        comparison="--comparison-fields=col_data",
+        expected_ids=DVT_LARGE_DECIMAL_IDS,
     )
 
 
@@ -1520,19 +1530,6 @@ def test_row_validation_comp_fields_reserved_words(mock_conn):
     "data_validation.state_manager.StateManager.get_connection_config",
     return_value=BQ_CONN,
 )
-def test_generate_and_run_partitions(mock_conn, tmp_path: pathlib.Path):
-    """Test generate and execute partition configs."""
-    generate_and_run_table_partitions_test(
-        tmp_path,
-        sc="mock-conn",
-        tc="mock-conn",
-    )
-
-
-@mock.patch(
-    "data_validation.state_manager.StateManager.get_connection_config",
-    return_value=BQ_CONN,
-)
 def test_bq_result_handler(mock_conn, bigquery_client, bigquery_dataset_id, caplog):
     """Test BigQuery result handler using dvt_core_types schema validation."""
     table_id = f"{bigquery_dataset_id}.test_bq_result_handler"
@@ -1554,3 +1551,31 @@ def test_bq_result_handler(mock_conn, bigquery_client, bigquery_dataset_id, capl
 def test_raw_query_dvt_row_types(mock_conn, capsys):
     """Test data-validation query command."""
     raw_query_test(capsys)
+
+
+####################
+# CONNECTIONS TESTS
+####################
+def test_connections_add(caplog, tmp_path, monkeypatch):
+    """Test data-validation connections add command."""
+    conn_args = [
+        "--project-id",
+        PROJECT_ID,
+    ]
+    connections_add_test(
+        caplog, consts.SOURCE_TYPE_BIGQUERY, conn_args, tmp_path, monkeypatch
+    )
+
+
+def test_connections_add_fail(caplog, tmp_path, monkeypatch):
+    """Test data-validation connections add command with a project that does not exist."""
+    conn_args = [
+        "--project-id",
+        "dvt-project-does-not-exist",
+        "--billing-project-id",
+        "dvt-project-does-not-exist",
+    ]
+    with pytest.raises(exceptions.DataClientConnectionFailure):
+        connections_add_test(
+            caplog, consts.SOURCE_TYPE_BIGQUERY, conn_args, tmp_path, monkeypatch
+        )

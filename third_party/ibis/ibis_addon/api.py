@@ -17,6 +17,7 @@ import functools
 import inspect
 import re
 
+import ibis
 from ibis.backends.base.sql.alchemy.datatypes import AlchemyType
 import ibis.expr.datatypes as dt
 import ibis.expr.operations as ops
@@ -37,7 +38,7 @@ def _uuid_string_cast(self):
         # I tried to use Ibis join() but couldn't get sensible SQL out of it, example:
         #   ibis.literal("-").join([expr.substr(0, 8), expr.substr(8, 4), ...])
         # So I had to resort to the less ideal expression below.
-        return (
+        hyphenated = (
             expr.substr(0, 8)
             .concat("-")
             .concat(expr.substr(8, 4))
@@ -48,6 +49,9 @@ def _uuid_string_cast(self):
             .concat("-")
             .concat(expr.substr(20, 12))
         )
+        # Oracle treats NULL as an empty string when concatenating, so without this
+        # check a NULL UUID would come out as "----".
+        return self.isnull().ifelse(ibis.null(), hyphenated)
     else:
         return expr.lower()
 
@@ -142,15 +146,24 @@ def dvt_handle_failed_column_type_inference(
         quoted_name = quoted_schema + "." + quoted_name
     # End of custom DVT code
 
-    for colname, type in self._metadata(quoted_name):
-        if colname.lower() in nulltype_cols:
+    # SQLAlchemy keeps case insensitive names in lower case but quoted names
+    # exactly as they are, e.g. "WarrantySpan". Match exactly first, then
+    # case insensitively, and use the name as it is in table.c so that the
+    # NullType column is replaced rather than a new column added alongside it.
+    nulltype_cols_lower = {c.lower(): c for c in nulltype_cols}
+    for colname, dtype in self._metadata(quoted_name):
+        if colname in nulltype_cols:
+            table_colname = colname
+        else:
+            table_colname = nulltype_cols_lower.get(colname.lower())
+        if table_colname:
             # replace null types discovered by sqlalchemy with non null
             # types
             table.append_column(
                 sa.Column(
-                    colname.lower(),
-                    AlchemyType.from_ibis(type),
-                    nullable=type.nullable,
+                    table_colname,
+                    AlchemyType.from_ibis(dtype),
+                    nullable=dtype.nullable,
                     quote=self.compiler.translator_class._quote_column_names,
                 ),
                 replace_existing=True,

@@ -33,7 +33,7 @@ DVT supports the following connection types:
 *   [Oracle](docs/connections.md#oracle)
 *   [Postgres](docs/connections.md#postgres)
 *   [Redshift](docs/connections.md#redshift)
-*   [Spanner](docs/connections.md#google-spanner)
+*   [Spanner (GoogleSQL and PostgreSQL dialects)](docs/connections.md#google-spanner)
 *   [Snowflake](docs/connections.md#snowflake)
 *   [Sybase ASE](docs/connections.md#sybase)
 *   [Teradata](docs/connections.md#teradata)
@@ -78,6 +78,10 @@ Alternatives to running DVT in the CLI include deploying DVT to Cloud Run, Cloud
 to learn more about how DVT uses the CLI to generate SQL queries.
 
 Note that we do not support nested or complex columns for column or row validations.
+
+With `--format csv`, consecutive validations with the same columns share one header when run sequentially.
+Each command or config file starts a new report.
+If `--filter-status` removes every row, the report still contains its header.
 
 #### Column Validations
 
@@ -240,9 +244,11 @@ data-validation
 ```
 #### Generate Partitions for Large Row Validations
 
-When performing row validations, Data Validation Tool brings each row into memory and can run into MemoryError. Below is the command syntax for generating partitions in order to perform row validations on large dataset (table or custom-query) to alleviate MemoryError. Each partition contains a range of primary key(s) and the ranges of keys across partitions are distinct. The partitions have nearly equal number of rows. See *Primary Keys* section
+When performing row validations, Data Validation Tool brings each row into memory and can run into MemoryError. Generate partitions to validate a large table or custom query in smaller primary-key ranges. Use either `--partition-num` to choose the number of approximately equal-sized partitions or `--rows-per-partition` to target a number of source rows per partition. The latter makes it easier to choose a partition size suited to the available memory without first calculating a partition count. See *Primary Keys* section.
 
-The command generates and stores multiple YAML validations each representing a chunk of the large dataset using filters (`WHERE primary_key(s) >= X AND primary_key(s) < Y`) in YAML files. The parameter parts-per-file, specifies the number of validations in one YAML file. Each yaml file will have parts-per-file validations in it - except the last one which will contain the remaining partitions (i.e. parts-per-file may not divide partition-num evenly). You can then run the validations in the directory serially (or in parallel in multiple containers, VMs) with the `data-validation configs run --config-dir PATH` command as described [here](https://github.com/GoogleCloudPlatform/professional-services-data-validator#yaml-configuration-files).
+This is not a hard memory limit: row widths, target rows in each key range, changes to the data, and the number of concurrent validations also affect memory usage. Target partitions may contain more rows than the requested source-row size.
+
+The command generates and stores multiple YAML validations each representing a chunk of the large dataset using filters (`WHERE primary_key(s) >= X AND primary_key(s) < Y`) in YAML files. The parameter parts-per-file, specifies the number of validations in one YAML file. Each yaml file will have parts-per-file validations in it - except the last one which will contain the remaining partitions when the number of partitions is not evenly divisible. You can then run the validations in the directory serially (or in parallel in multiple containers, VMs) with the `data-validation configs run --config-dir PATH` command as described [here](https://github.com/GoogleCloudPlatform/professional-services-data-validator#yaml-configuration-files).
 
 The command takes the same parameters as required for `Row Validation` *plus* a few parameters to support partitioning. Single and multiple primary keys are supported and keys can be of any indexable type, except for date and timestamp type. You can specify tables that are being validated or the source and target custom query. A parameter used in earlier versions, ```partition-key``` is no longer supported.
 
@@ -285,8 +291,11 @@ data-validation
                         Local: Provide a relative path of the target directory. Eg: `partitions_dir`
                         For custom queries, the yaml files are stored in CONFIG_DIR and, for tables the yamls are stored in a directory named <source_schema>.<table> within CONFIG_DIR.
   --partition-num INT, -pn INT
-                        Number of partitions into which the table should be split, e.g. 1000 or 10000
-                        In case this value exceeds the row count of the source/target table, it will be decreased to max(source_row_count, target_row_count)
+                        Number of approximately equal-sized partitions, e.g. 1000 or 10000.
+                        Mutually exclusive with --rows-per-partition.
+  --rows-per-partition INT
+                        Target number of source rows per partition; actual sizes may vary.
+                        Mutually exclusive with --partition-num.
   [--primary-keys PRIMARY_KEYS, -pk PRIMARY_KEYS]
                         Comma separated list of primary key columns, when not specified the value will be inferred
                         from the source or target table if available.  See *Primary Keys* section
@@ -319,6 +328,10 @@ Below is the syntax for schema validations. These can be used to compare case in
 types between source and target.
 
 Note: An exclamation point before a data type (`!string`) signifies the column is non-nullable or required.
+
+A decimal column also passes, with a warning, when the target type is larger and holds every source value. It needs
+at least as many digits on both sides of the decimal point: `decimal(10,2)` fits in `decimal(38,9)`, but
+`decimal(38,2)` does not. Use `--allow-list` to accept a smaller target type.
 
 ```
 data-validation
@@ -537,6 +550,32 @@ For example, this flag can be used as follows:
     "target_query": "SELECT `hash__all`, `station_id`\nFROM ..."
 }
 ```
+
+#### Continue on Error
+
+By default, when a `validate` command covers multiple tables (for example, `-tbls` with a list of tables or the
+output of `find-tables`), the first validation that raises an execution exception stops the run and the remaining
+tables are not validated. The `--continue-on-error` flag logs the exception and continues with the next table. After
+all tables have been attempted, DVT raises a single exception listing the validations that failed, so the command
+still exits non-zero. The same flag is available on `configs run`, where it applies to the validations within each
+YAML file.
+
+On `validate`, `--continue-on-error` must be passed before the validation type (`column`, `row`, `schema`, or
+`custom-query`), for example:
+
+```shell
+data-validation validate --continue-on-error column \
+  -sc my_ora_conn \
+  -tc my_pg_conn \
+  -tbls="$(data-validation find-tables -sc=my_ora_conn -tc=my_pg_conn --allowed-schemas my_schema)" \
+  --count="*"
+```
+
+Notes:
+* `--continue-on-error` applies only while executing validations (after validation configurations have been built
+  for all tables). The flag has no effect when generating runtime configuration or config files.
+* A reported validation status of `fail` is not an exception, so it never stops a run with or without this flag.
+
 #### Random Row Validation
 Data Validation Tool supports validating a subset of random rows across two tables. We recommend that this feature be used for fewer than 10,000 rows with a single primary key and fewer than 1,000 rows with composite primary keys. Please review the [Random Row Validation](docs/random_row_validation.md) page for more details.
 
@@ -567,8 +606,12 @@ data-validation
   [--config-file or -c CONFIG_FILE]
                         Path to YAML config file to run. Supports local and GCS paths.
   [--config-dir or -cdir CONFIG_DIR]
-                        Directory path containing YAML configs to be run sequentially. Supports local and GCS paths.
+                        Directory path containing YAML configs to run. Supports local and GCS paths.
+  [--concurrency N]     Maximum YAML files to run concurrently with --config-dir (1-128). Defaults to 1 (serial).
+                        Values greater than 1 cannot be used with --kube-completions or without --config-dir.
   [--dry-run or -dr]    If this flag is present, prints the source and target SQL generated in lieu of running the validation.
+  [--continue-on-error] If a validation in a YAML file raises an exception, log it and continue with the
+                        remaining validations in that file. See *Continue on Error* section
   [--kube-completions or -kc]
                         Use with --config-dir to indicate usage in Kubernetes or Cloud Run indexed job mode.
                         See *Scaling DVT* section
@@ -590,6 +633,34 @@ View the complete YAML file for a Grouped Column validation on the
 
 
 ### Scaling DVT
+
+To run an existing directory of YAML configs concurrently in one local DVT process:
+
+```shell
+data-validation configs run --config-dir ./configs --concurrency 4
+```
+
+The default is serial execution in sorted file-name order. With `--concurrency N`
+(1 to 128),
+up to N files run in a rolling thread pool; validations within each file remain
+serial. All files are attempted even if one fails to load or execute, and the
+command raises a validation exception after the files have finished if any raised an exception.
+A reported validation status of `fail` is not itself an execution exception.
+
+Complete text reports and dry-run SQL blocks are printed without interleaving
+with each other, but their order is not guaranteed. Logs from different files
+can be interleaved; validation-start logs include the run ID and config file.
+Concurrent CSV/JSON reports retain the existing per-validation format, rather
+than becoming a single combined CSV or JSON document.
+
+Choose the worker count based on database query, connection limits and local memory
+and CPU. Source and target queries can already run concurrently within a validation,
+and large row validations can consume substantial memory and CPU resources.
+This option controls files, not the total number of connections or queries.
+Values greater than 1 require `--config-dir` and cannot be combined with
+`--kube-completions`; indexed Kubernetes and Cloud Run jobs still select one
+file per task. See [Config Directory Concurrency](docs/internal/design_docs/config_management.md#config-directory-concurrency)
+for more details.
 
 You can scale DVT for large validations by running the tool in a distributed manner. To optimize the validation speed for large tables, you can use GKE Jobs ([Google Kubernetes Jobs](https://cloud.google.com/kubernetes-engine/docs/how-to/deploying-workloads-overview#batch_jobs)) or [Cloud Run Jobs](https://cloud.google.com/run/docs/create-jobs). If you are not familiar with Kubernetes or Cloud Run Jobs, see [Scaling DVT with Distributed Jobs](docs/internal/distributed_jobs.md) for a detailed overview.
 

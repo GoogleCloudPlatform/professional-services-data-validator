@@ -35,6 +35,7 @@ import ibis.expr.rules as rlz
 import numpy as np
 import pandas as pd
 import sqlalchemy as sa
+from ibis.common.annotations import attribute
 from ibis.backends.base import BaseBackend
 from ibis.backends.base.sql.alchemy import BaseAlchemyBackend
 from ibis.backends.base.sql.alchemy.registry import _cast as sa_fixed_cast
@@ -42,7 +43,12 @@ from ibis.backends.base.sql.alchemy.translator import AlchemyExprTranslator
 from ibis.backends.base.sql.compiler.translator import ExprTranslator
 from ibis.backends.base.sql.registry import fixed_arity
 import third_party.ibis.ibis_pandas
+import third_party.ibis.ibis_pyarrow  # noqa: F401
 from third_party.ibis.ibis_addon.api import check_ifnull_default_literal
+from third_party.ibis.ibis_addon.literals import (
+    format_decimal_literal,
+    is_finite_decimal_literal,
+)
 
 from ibis.backends.bigquery.compiler import BigQueryExprTranslator
 from ibis.backends.bigquery.registry import bigquery_cast
@@ -67,6 +73,12 @@ import third_party.ibis.ibis_postgres  # noqa
 
 from third_party.ibis.ibis_cloud_spanner.compiler import SpannerExprTranslator
 from third_party.ibis.ibis_redshift.compiler import RedShiftExprTranslator
+from third_party.ibis.ibis_spanner_postgres.compiler import (
+    SpannerPostgresExprTranslator,
+)
+from third_party.ibis.ibis_spanner_postgres import (
+    registry as spanner_postgres_registry,
+)
 
 from third_party.ibis.ibis_mssql import registry as mssql_registry
 from third_party.ibis.ibis_bigquery import registry as bigquery_registry
@@ -368,6 +380,7 @@ BigQueryExprTranslator._registry[BinaryLength] = bigquery_registry.format_binary
 BigQueryExprTranslator._registry[ops.ExtractEpochSeconds] = (
     bigquery_registry.extract_epoch_seconds
 )
+BigQueryExprTranslator._registry[ops.Literal] = bigquery_registry.format_literal
 
 AlchemyExprTranslator._registry[RawSQL] = format_raw_sql
 AlchemyExprTranslator._registry[ops.HashBytes] = format_hashbytes_alchemy
@@ -385,8 +398,23 @@ ImpalaExprTranslator._registry[ops.HashBytes] = impala_registry.sa_format_hashby
 ImpalaExprTranslator._registry[ops.RandomScalar] = fixed_arity("RAND", 0)
 ImpalaExprTranslator._registry[ops.Strftime] = impala_registry.sa_strftime
 ImpalaExprTranslator._registry[BinaryLength] = fixed_arity("length", 1)
+ImpalaExprTranslator._registry[ops.Literal] = impala_registry.sa_literal
+
+
+def _use_fixed_point_decimal_literals(registry):
+    base_literal = registry[ops.Literal]
+
+    def literal(translator, op):
+        # These dialects interpret exponent notation as floating point.
+        if is_finite_decimal_literal(op):
+            return sa.literal_column(format_decimal_literal(op.value))
+        return base_literal(translator, op)
+
+    registry[ops.Literal] = literal
+
 
 if OracleExprTranslator:
+    _use_fixed_point_decimal_literals(OracleExprTranslator._registry)
     OracleExprTranslator._registry[RawSQL] = sa_format_raw_sql
     OracleExprTranslator._registry[ops.HashBytes] = oracle_registry.format_hashbytes
     OracleExprTranslator._registry[ToChar] = sa_format_to_char
@@ -396,6 +424,7 @@ if OracleExprTranslator:
         ops.StringLength
     ]
 
+_use_fixed_point_decimal_literals(PostgreSQLExprTranslator._registry)
 PostgreSQLExprTranslator._registry[ops.HashBytes] = (
     postgres_registry.sa_format_hashbytes
 )
@@ -411,6 +440,7 @@ PostgreSQLExprTranslator._registry[PaddedCharLength] = (
 )
 
 
+MsSqlExprTranslator._registry[ops.Literal] = mssql_registry.sa_format_literal
 MsSqlExprTranslator._registry[ops.HashBytes] = mssql_registry.sa_format_hashbytes
 MsSqlExprTranslator._registry[RawSQL] = sa_format_raw_sql
 MsSqlExprTranslator._registry[ops.StringJoin] = mssql_registry.sa_string_join
@@ -429,12 +459,14 @@ MsSqlExprTranslator._registry[PaddedCharLength] = MsSqlExprTranslator._registry[
     ops.StringLength
 ]
 
+_use_fixed_point_decimal_literals(MySQLExprTranslator._registry)
 MySQLExprTranslator._registry[ops.Cast] = sa_cast_mysql
 MySQLExprTranslator._registry[RawSQL] = sa_format_raw_sql
 MySQLExprTranslator._registry[ops.HashBytes] = sa_format_hashbytes_mysql
 MySQLExprTranslator._registry[ops.Strftime] = strftime_mysql
 MySQLExprTranslator._registry[BinaryLength] = sa_format_binary_length
 
+_use_fixed_point_decimal_literals(RedShiftExprTranslator._registry)
 RedShiftExprTranslator._registry[ops.HashBytes] = sa_format_hashbytes_redshift
 RedShiftExprTranslator._registry[RawSQL] = sa_format_raw_sql
 RedShiftExprTranslator._registry[BinaryLength] = sa_format_binary_length
@@ -462,6 +494,12 @@ SpannerExprTranslator._registry[RawSQL] = format_raw_sql
 SpannerExprTranslator._registry[ops.HashBytes] = bigquery_registry.format_hashbytes
 SpannerExprTranslator._registry[BinaryLength] = fixed_arity("length", 1)
 
+SpannerPostgresExprTranslator._registry[RawSQL] = sa_format_raw_sql
+SpannerPostgresExprTranslator._registry[BinaryLength] = sa_format_binary_length
+SpannerPostgresExprTranslator._registry[PaddedCharLength] = (
+    spanner_postgres_registry.sa_format_padded_char_length
+)
+
 if TeradataExprTranslator:
     TeradataExprTranslator._registry[RawSQL] = format_raw_sql
     TeradataExprTranslator._registry[ops.HashBytes] = format_hashbytes_teradata
@@ -471,6 +509,7 @@ if TeradataExprTranslator:
     )
 
 if SnowflakeExprTranslator:
+    _use_fixed_point_decimal_literals(SnowflakeExprTranslator._registry)
     SnowflakeExprTranslator._registry[ops.Cast] = snowflake_registry.cast_snowflake
     SnowflakeExprTranslator._registry[ops.HashBytes] = (
         snowflake_registry.format_hashbytes_snowflake
@@ -493,3 +532,39 @@ if SybaseExprTranslator:
     )
     SybaseExprTranslator._registry[ops.Mean] = mssql_registry.sa_format_mean
     SybaseExprTranslator._registry[ops.Sum] = mssql_registry.sa_format_sum
+
+
+# -------------------------------------------------------------------------
+# Monkey patch for Ibis Sum aggregate type inference
+#
+# Standard upstream Ibis implementation:
+#   - ops.Sum.dtype (ibis/expr/operations/reductions.py):
+#       Hardcodes scale=max(dtype.scale, 2) while capping precision=max(dtype.precision, 38),
+#       stealing 2 integer digits from scale-0 decimals such as NUMBER(38, 0).
+#
+# PyArrow execution patches live in third_party/ibis/ibis_pyarrow/execution.py.
+# -------------------------------------------------------------------------
+
+
+def _sum_dtype(self):
+    dtype = self.arg.dtype
+    if dtype.is_boolean():
+        return dt.int64
+    elif dtype.is_integer():
+        return dt.int64
+    elif dtype.is_unsigned_integer():
+        return dt.uint64
+    elif dtype.is_floating():
+        return dt.float64
+    elif dtype.is_decimal():
+        return dt.Decimal(
+            precision=(
+                max(dtype.precision, 38) if dtype.precision is not None else None
+            ),
+            scale=dtype.scale,
+        )
+    else:
+        raise TypeError(f"Cannot compute sum of {dtype} values")
+
+
+ops.Sum.__attributes__["dtype"] = attribute(_sum_dtype)

@@ -14,11 +14,13 @@
 
 import logging
 import os
+from decimal import Decimal
 from unittest import mock
 
 import pytest
 import pathlib
 
+from data_validation import __main__ as main
 from data_validation import (
     cli_tools,
     clients,
@@ -31,6 +33,7 @@ from tests.system.data_sources.deploy_cloudsql.cloudsql_resource_manager import 
 )
 from tests.system.data_sources.common_functions import (
     DVT_CORE_TYPES_COLUMNS,
+    DVT_LARGE_DECIMAL_IDS,
     DVT_TRICKY_DATES_COLUMNS,
     binary_key_assertions,
     column_validation_test,
@@ -38,7 +41,6 @@ from tests.system.data_sources.common_functions import (
     connections_add_test,
     custom_query_validation_test,
     find_tables_test,
-    generate_and_run_table_partitions_test,
     id_column_row_validation_test,
     id_column_query_row_validation_test,
     id_type_test_assertions,
@@ -53,6 +55,7 @@ from tests.system.data_sources.common_functions import (
     schema_validation_test,
 )
 from tests.system.data_sources.test_bigquery import BQ_CONN
+from tests.system.data_sources.test_spanner_pg import SPANNER_PG_CONN
 
 # Local testing requires the Cloud SQL Proxy.
 # https://cloud.google.com/sql/docs/postgres/connect-admin-proxy
@@ -115,17 +118,6 @@ DVT_CORE_TYPES_RAW_DATA_TYPES = [
     ("col_date", "date", None, 4, None, None, None),
     ("col_datetime", "timestamp without time zone", None, 8, None, None, None),
     ("col_tstz", "timestamp with time zone", None, 8, None, None, None),
-]
-
-EXPECTED_DATETIME_ID_PARTITION_FILTER = [
-    [
-        " ( NOT other_data IS NULL ) AND ( \"id\" < '2020-03-01T12:00:00' )",
-        " ( NOT other_data IS NULL ) AND ( \"id\" >= '2020-03-01T12:00:00' )",
-    ],
-    [
-        " ( NOT other_data IS NULL ) AND ( \"id\" < '2020-03-01T12:00:00' )",
-        " ( NOT other_data IS NULL ) AND ( \"id\" >= '2020-03-01T12:00:00' )",
-    ],
 ]
 
 
@@ -534,33 +526,25 @@ def mock_get_connection_config(*args):
         return CONN
     elif args[1] == "bq-conn":
         return BQ_CONN
+    elif args[1] == "spanner-pg-conn":
+        return SPANNER_PG_CONN
 
 
-# Expected result from partitioning table into 9 partitions on 3 keys
-EXPECTED_PARTITION_FILTER = [
-    [
-        "(quarter_id != 1111) AND (course_id < 'ALG001' OR course_id = 'ALG001' AND (quarter_id < 5678 OR quarter_id = 5678 AND (recd_timestamp < '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date < '2023-08-23' OR registration_date = '2023-08-23' AND approved < true))))",
-        "(quarter_id != 1111) AND (course_id > 'ALG001' OR course_id = 'ALG001' AND (quarter_id > 5678 OR quarter_id = 5678 AND (recd_timestamp > '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date > '2023-08-23' OR registration_date = '2023-08-23' AND approved >= true)))) AND (course_id < 'ALG002  t0.' OR course_id = 'ALG002  t0.' AND (quarter_id < 5678 OR quarter_id = 5678 AND (recd_timestamp < '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date < '2023-08-23' OR registration_date = '2023-08-23' AND approved < true))))",
-        "(quarter_id != 1111) AND (course_id > 'ALG002  t0.' OR course_id = 'ALG002  t0.' AND (quarter_id > 5678 OR quarter_id = 5678 AND (recd_timestamp > '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date > '2023-08-23' OR registration_date = '2023-08-23' AND approved >= true)))) AND (course_id < 'ALG003' OR course_id = 'ALG003' AND (quarter_id < 5678 OR quarter_id = 5678 AND (recd_timestamp < '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date < '2023-08-23' OR registration_date = '2023-08-23' AND approved < false))))",
-        "(quarter_id != 1111) AND (course_id > 'ALG003' OR course_id = 'ALG003' AND (quarter_id > 5678 OR quarter_id = 5678 AND (recd_timestamp > '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date > '2023-08-23' OR registration_date = '2023-08-23' AND approved >= false)))) AND (course_id < 'ALG004' OR course_id = 'ALG004' AND (quarter_id < 5678 OR quarter_id = 5678 AND (recd_timestamp < '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date < '2023-08-23' OR registration_date = '2023-08-23' AND approved < false))))",
-        "(quarter_id != 1111) AND (course_id > 'ALG004' OR course_id = 'ALG004' AND (quarter_id > 5678 OR quarter_id = 5678 AND (recd_timestamp > '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date > '2023-08-23' OR registration_date = '2023-08-23' AND approved >= false)))) AND (course_id < 'St. Edward''s' OR course_id = 'St. Edward''s' AND (quarter_id < 1234 OR quarter_id = 1234 AND (recd_timestamp < '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date < '1969-07-20' OR registration_date = '1969-07-20' AND approved < true))))",
-        "(quarter_id != 1111) AND (course_id > 'St. Edward''s' OR course_id = 'St. Edward''s' AND (quarter_id > 1234 OR quarter_id = 1234 AND (recd_timestamp > '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date > '1969-07-20' OR registration_date = '1969-07-20' AND approved >= true)))) AND (course_id < 'St. John''s' OR course_id = 'St. John''s' AND (quarter_id < 1234 OR quarter_id = 1234 AND (recd_timestamp < '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date < '1969-07-20' OR registration_date = '1969-07-20' AND approved < true))))",
-        "(quarter_id != 1111) AND (course_id > 'St. John''s' OR course_id = 'St. John''s' AND (quarter_id > 1234 OR quarter_id = 1234 AND (recd_timestamp > '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date > '1969-07-20' OR registration_date = '1969-07-20' AND approved >= true)))) AND (course_id < 'St. Jude''s' OR course_id = 'St. Jude''s' AND (quarter_id < 1234 OR quarter_id = 1234 AND (recd_timestamp < '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date < '1969-07-20' OR registration_date = '1969-07-20' AND approved < false))))",
-        "(quarter_id != 1111) AND (course_id > 'St. Jude''s' OR course_id = 'St. Jude''s' AND (quarter_id > 1234 OR quarter_id = 1234 AND (recd_timestamp > '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date > '1969-07-20' OR registration_date = '1969-07-20' AND approved >= false)))) AND (course_id < 'St. Paul''s' OR course_id = 'St. Paul''s' AND (quarter_id < 1234 OR quarter_id = 1234 AND (recd_timestamp < '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date < '1969-07-20' OR registration_date = '1969-07-20' AND approved < false))))",
-        "(quarter_id != 1111) AND (course_id > 'St. Paul''s' OR course_id = 'St. Paul''s' AND (quarter_id > 1234 OR quarter_id = 1234 AND (recd_timestamp > '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date > '1969-07-20' OR registration_date = '1969-07-20' AND approved >= false))))",
-    ],
-    [
-        "(quarter_id != 1111) AND (course_id < 'ALG001' OR course_id = 'ALG001' AND (quarter_id < 5678 OR quarter_id = 5678 AND (recd_timestamp < '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date < '2023-08-23' OR registration_date = '2023-08-23' AND approved < true))))",
-        "(quarter_id != 1111) AND (course_id > 'ALG001' OR course_id = 'ALG001' AND (quarter_id > 5678 OR quarter_id = 5678 AND (recd_timestamp > '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date > '2023-08-23' OR registration_date = '2023-08-23' AND approved >= true)))) AND (course_id < 'ALG002  t0.' OR course_id = 'ALG002  t0.' AND (quarter_id < 5678 OR quarter_id = 5678 AND (recd_timestamp < '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date < '2023-08-23' OR registration_date = '2023-08-23' AND approved < true))))",
-        "(quarter_id != 1111) AND (course_id > 'ALG002  t0.' OR course_id = 'ALG002  t0.' AND (quarter_id > 5678 OR quarter_id = 5678 AND (recd_timestamp > '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date > '2023-08-23' OR registration_date = '2023-08-23' AND approved >= true)))) AND (course_id < 'ALG003' OR course_id = 'ALG003' AND (quarter_id < 5678 OR quarter_id = 5678 AND (recd_timestamp < '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date < '2023-08-23' OR registration_date = '2023-08-23' AND approved < false))))",
-        "(quarter_id != 1111) AND (course_id > 'ALG003' OR course_id = 'ALG003' AND (quarter_id > 5678 OR quarter_id = 5678 AND (recd_timestamp > '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date > '2023-08-23' OR registration_date = '2023-08-23' AND approved >= false)))) AND (course_id < 'ALG004' OR course_id = 'ALG004' AND (quarter_id < 5678 OR quarter_id = 5678 AND (recd_timestamp < '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date < '2023-08-23' OR registration_date = '2023-08-23' AND approved < false))))",
-        "(quarter_id != 1111) AND (course_id > 'ALG004' OR course_id = 'ALG004' AND (quarter_id > 5678 OR quarter_id = 5678 AND (recd_timestamp > '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date > '2023-08-23' OR registration_date = '2023-08-23' AND approved >= false)))) AND (course_id < 'St. Edward''s' OR course_id = 'St. Edward''s' AND (quarter_id < 1234 OR quarter_id = 1234 AND (recd_timestamp < '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date < '1969-07-20' OR registration_date = '1969-07-20' AND approved < true))))",
-        "(quarter_id != 1111) AND (course_id > 'St. Edward''s' OR course_id = 'St. Edward''s' AND (quarter_id > 1234 OR quarter_id = 1234 AND (recd_timestamp > '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date > '1969-07-20' OR registration_date = '1969-07-20' AND approved >= true)))) AND (course_id < 'St. John''s' OR course_id = 'St. John''s' AND (quarter_id < 1234 OR quarter_id = 1234 AND (recd_timestamp < '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date < '1969-07-20' OR registration_date = '1969-07-20' AND approved < true))))",
-        "(quarter_id != 1111) AND (course_id > 'St. John''s' OR course_id = 'St. John''s' AND (quarter_id > 1234 OR quarter_id = 1234 AND (recd_timestamp > '2023-08-26 16:00:00' OR recd_timestamp = '2023-08-26 16:00:00' AND (registration_date > '1969-07-20' OR registration_date = '1969-07-20' AND approved >= true)))) AND (course_id < 'St. Jude''s' OR course_id = 'St. Jude''s' AND (quarter_id < 1234 OR quarter_id = 1234 AND (recd_timestamp < '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date < '1969-07-20' OR registration_date = '1969-07-20' AND approved < false))))",
-        "(quarter_id != 1111) AND (course_id > 'St. Jude''s' OR course_id = 'St. Jude''s' AND (quarter_id > 1234 OR quarter_id = 1234 AND (recd_timestamp > '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date > '1969-07-20' OR registration_date = '1969-07-20' AND approved >= false)))) AND (course_id < 'St. Paul''s' OR course_id = 'St. Paul''s' AND (quarter_id < 1234 OR quarter_id = 1234 AND (recd_timestamp < '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date < '1969-07-20' OR registration_date = '1969-07-20' AND approved < false))))",
-        "(quarter_id != 1111) AND (course_id > 'St. Paul''s' OR course_id = 'St. Paul''s' AND (quarter_id > 1234 OR quarter_id = 1234 AND (recd_timestamp > '2023-08-27 15:00:00' OR recd_timestamp = '2023-08-27 15:00:00' AND (registration_date > '1969-07-20' OR registration_date = '1969-07-20' AND approved >= false))))",
-    ],
-]
+@pytest.mark.parametrize(
+    "rows_per_partition,expected_partition_sizes",
+    [(10, [10, 10, 10, 2]), (8, [8, 8, 8, 8]), (32, [32])],
+)
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_generate_partitions_rows_per_partition(
+    cloud_sql, rows_per_partition, expected_partition_sizes
+):
+    partition_table_test(
+        rows_per_partition=rows_per_partition,
+        expected_partition_sizes=expected_partition_sizes,
+    )
 
 
 @mock.patch(
@@ -570,11 +554,110 @@ EXPECTED_PARTITION_FILTER = [
 def test_generate_partitions(cloud_sql, tmp_path: pathlib.Path):
     """Test generate partitions, first on table, then custom query on Postgres"""
     partition_table_test(
-        EXPECTED_PARTITION_FILTER,
+        expected_rows=32,
     )
     partition_query_test(
-        EXPECTED_PARTITION_FILTER,
         tmp_path,
+        expected_rows=32,
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_generate_partitions_config_runner(cloud_sql, tmp_path, monkeypatch):
+    """Run the generated YAML files through the same commands as a CLI user."""
+    table = "pso_data_validator.test_generate_partitions_v2"
+    parser = cli_tools.configure_arg_parser()
+    args = parser.parse_args(
+        [
+            "generate-table-partitions",
+            "-sc=mock-conn",
+            "-tc=mock-conn",
+            f"-tbls={table}",
+            "-pk=course_id,quarter_id,recd_timestamp,registration_date,approved",
+            "--hash=*",
+            f"-cdir={tmp_path}",
+            "--partition-num=2",
+            "--parts-per-file=1",
+        ]
+    )
+    main.partition_and_store_config_files(args)
+    folder = tmp_path / table
+    assert len(list(folder.glob("*.yaml"))) == 2
+
+    # The config runner discards the result frames, so capture them as they run.
+    results = []
+    execute = data_validation.DataValidation.execute
+
+    def capture_result(validator):
+        result = execute(validator)
+        results.append(result)
+        return result
+
+    monkeypatch.setattr(data_validation.DataValidation, "execute", capture_result)
+    main.run_validation_configs(
+        parser.parse_args(["configs", "run", f"-cdir={folder}"])
+    )
+    assert [len(result) for result in results] == [16, 16]
+    groups = set()
+    for result in results:
+        assert (
+            result[consts.VALIDATION_STATUS]
+            .isin([consts.VALIDATION_STATUS_SUCCESS])
+            .all()
+        )
+        groups.update(result[consts.GROUP_BY_COLUMNS].dropna())
+    assert len(groups) == 32
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+@pytest.mark.parametrize("key_type", ["fixture", "adjacent", "fractional", "wide"])
+def test_generate_partitions_large_decimal_pk(cloud_sql, key_type):
+    if key_type == "fixture":
+        expected_ids = DVT_LARGE_DECIMAL_IDS
+        query_args = ()
+    else:
+        if key_type == "adjacent":
+            prefix = "1234567890123456789012345678900"
+            expression = f"{prefix} + CAST(RIGHT(col_data, 1) AS INTEGER)"
+            precision = "38, 0"
+            expected_ids = [Decimal(f"{prefix[:-1]}{i}") for i in range(1, 6)]
+        elif key_type == "fractional":
+            expression = (
+                "12345678901234567890.123456780 + "
+                "CAST(RIGHT(col_data, 1) AS INTEGER) * 0.000000001"
+            )
+            precision = "38, 9"
+            expected_ids = [
+                Decimal(f"12345678901234567890.12345678{i}") for i in range(1, 6)
+            ]
+        else:
+            expression = (
+                "123456789012345678901234567890.123456780 + "
+                "CAST(RIGHT(col_data, 1) AS INTEGER) * 0.000000001"
+            )
+            precision = "39, 9"
+            expected_ids = [
+                Decimal(f"123456789012345678901234567890.12345678{i}")
+                for i in range(1, 6)
+            ]
+        query = (
+            f"SELECT CAST({expression} AS NUMERIC({precision})) AS id, col_data "
+            "FROM pso_data_validator.dvt_large_decimals"
+        )
+        query_args = (f"-sq={query}", f"-tq={query}")
+    partition_table_test(
+        pk="id",
+        tables="pso_data_validator.dvt_large_decimals",
+        filters=None,
+        comparison="--comparison-fields=col_data",
+        expected_ids=expected_ids,
+        query_args=query_args,
     )
 
 
@@ -741,8 +824,7 @@ def test_column_validation_decimals_to_bigquery():
 )
 def test_column_validation_large_decimals_to_bigquery():
     """PostgreSQL to BigQuery dvt_large_decimals column validation."""
-    # TODO Add col_dec_38 to cols when issue-1360 has been resolved.
-    cols = "col_dec_18,col_dec_38_9,col_dec_38_30"
+    cols = "col_dec_18,col_dec_38_9,col_dec_38_30,col_dec_38"
     column_validation_test(
         tables="pso_data_validator.dvt_large_decimals",
         tc="bq-conn",
@@ -833,6 +915,20 @@ def test_row_validation_core_types_auto_pks():
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
+def test_row_validation_camel_case_auto_pks():
+    """Test auto population of -pks from PostgreSQL defined constraint on a table with camel case identifiers."""
+    row_validation_test(
+        tables="pso_data_validator.DvtCaseCamel",
+        tc="mock-conn",
+        hash="*",
+        primary_keys=None,
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
 def test_row_validation_comp_fields_pg_types():
     """PostgreSQL to PostgreSQL dvt_pg_types row validation --comp-fields"""
     row_validation_test(
@@ -865,11 +961,16 @@ def test_row_validation_large_decimals_to_bigquery():
     See https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/956
     This is testing large decimals for the primary key join column plus the hash columns.
     """
-    row_validation_test(
+    df = row_validation_test(
         tables="pso_data_validator.dvt_large_decimals",
         tc="bq-conn",
         hash="id,col_data,col_dec_18,col_dec_38,col_dec_38_9,col_dec_38_30",
+        filter_status=None,
+        use_random_row=True,
+        random_row_batch_size=3,
     )
+    assert len(df) == 3
+    assert (df["validation_status"] == consts.VALIDATION_STATUS_SUCCESS).all()
 
 
 @mock.patch(
@@ -897,6 +998,36 @@ def test_row_validation_binary_pk_to_bigquery():
     )
     df = run_test_from_cli_args(args)
     binary_key_assertions(df)
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_row_validation_decimal_pk_to_bigquery():
+    """Postgres to BigQuery dvt_decimals row validation.
+    This is testing decimal primary key join columns.
+    """
+    row_validation_test(
+        tables="pso_data_validator.dvt_decimals",
+        hash="*",
+        primary_keys="col_dec_16_8",
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_custom_query_row_validation_decimal_pk_to_bigquery():
+    """Teradata to BigQuery dvt_decimals testing decimal primary key custom-query row validation"""
+    custom_query_validation_test(
+        validation_type="row",
+        source_query="select * from pso_data_validator.dvt_decimals",
+        target_query="select * from pso_data_validator.dvt_decimals",
+        hash="*",
+        primary_keys="col_dec_16_8",
+    )
 
 
 @mock.patch(
@@ -988,11 +1119,11 @@ def test_generate_partitions_datetime_pk():
     """Test generate partitions on datetime primary key"""
     pytest.skip("Skipping test_generate_partitions_datetime_pk due to issue-1443.")
     partition_table_test(
-        EXPECTED_DATETIME_ID_PARTITION_FILTER,
         pk="id",
         tables="pso_data_validator.dvt_datetime_id",
         filters="other_data IS NOT NULL",
         partition_num=2,
+        expected_partition_sizes=[2, 3],
     )
 
 
@@ -1005,7 +1136,7 @@ def test_column_validation_pangrams_to_bigquery():
     This is testing comparisons across a wider set of characters than standard test data.
     """
     column_validation_test(
-        tc="mock-conn",
+        tc="bq-conn",
         tables="pso_data_validator.dvt_pangrams",
         sum_cols="words",
         min_cols="words",
@@ -1044,6 +1175,21 @@ def test_row_validation_pangrams_to_bigquery():
 def test_custom_query_validation_core_types():
     """PostgreSQL to PostgreSQL dvt_core_types custom-query validation"""
     custom_query_validation_test(tc="mock-conn", count_cols="*")
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_custom_query_validation_cte():
+    """PostgreSQL to PostgreSQL custom-query validation with a single line WITH query"""
+    query = "with cte as (select * from pso_data_validator.dvt_core_types) select * from cte"
+    custom_query_validation_test(
+        tc="mock-conn",
+        source_query=query,
+        target_query=query,
+        count_cols="*",
+    )
 
 
 @mock.patch(
@@ -1394,13 +1540,15 @@ def test_row_validation_intervals():
     "data_validation.state_manager.StateManager.get_connection_config",
     new=mock_get_connection_config,
 )
-def test_generate_and_run_partitions(tmp_path: pathlib.Path):
+def test_generate_and_run_partitions():
     """Test generate and execute partition configs."""
     pytest.skip("Skipping test_generate_and_run_partitions due to issue-1613.")
-    generate_and_run_table_partitions_test(
-        tmp_path,
+    partition_table_test(
         sc="mock-conn",
         tc="bq-conn",
+        partition_num=2,
+        filters=None,
+        expected_rows=32,
     )
 
 
@@ -1458,12 +1606,42 @@ def test_result_handler_postgres_with_labels(mock_list, caplog):
     run_id = df[consts.CONFIG_RUN_ID][0]
 
     # Hijacking DVT raw query to query the results the table.
-    # Labels columns should NOT be empty.
+    # Labels column should contain the label values exactly as provided.
     rows = raw_query_rows(
-        f"SELECT COUNT(*) FROM {table_id} WHERE run_id = '{run_id}' AND array_length(labels, 1) = 2",
+        f"SELECT COUNT(*) FROM {table_id} WHERE run_id = '{run_id}' AND labels = '{{a=1,b=2}}'",
         conn="mock-conn",
     )
     # Ensure that we added the data to the results table.
+    assert len(df) == rows[0][0]
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+@mock.patch(
+    "data_validation.state_manager.StateManager.list_connections",
+    return_value="mock-conn",
+)
+def test_result_handler_postgres_mixed_case_table(mock_list, caplog):
+    """Test result handler with a mixed case results table name using dvt_core_types schema validation."""
+    table_id = "pso_data_validator_results.ResultsData"
+    caplog.set_level(logging.INFO)
+    df = schema_validation_test(
+        tables="pso_data_validator.dvt_core_types",
+        tc="mock-conn",
+        filter_status=None,
+        result_handler=f"mock-conn.{table_id}",
+    )
+    assert any(_ for _ in caplog.records if RH_WRITE_MESSAGE in _.msg)
+    run_id = df[consts.CONFIG_RUN_ID][0]
+
+    # Hijacking DVT raw query to query the results the table.
+    rows = raw_query_rows(
+        f"SELECT COUNT(*) FROM pso_data_validator_results.\"ResultsData\" WHERE run_id = '{run_id}'",
+        conn="mock-conn",
+    )
+    # Ensure that we added the data to the mixed case results table.
     assert len(df) == rows[0][0]
 
 
@@ -1485,6 +1663,63 @@ def test_raw_column_metadata():
         )
     )
     assert raw_types == DVT_CORE_TYPES_RAW_DATA_TYPES
+
+
+##################################
+# SPANNER POSTGRESQL TARGET TESTS
+##################################
+# These tests need the Spanner PostgreSQL test database, see test_spanner_pg.py.
+# To skip them use: -k "not spanner_pg"
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_schema_validation_core_types_to_spanner_pg():
+    """PostgreSQL to Spanner PostgreSQL dvt_core_types schema validation"""
+    schema_validation_test(
+        tables="pso_data_validator.dvt_core_types",
+        tc="spanner-pg-conn",
+        allow_list=(
+            # All Spanner PostgreSQL integers are bigint.
+            "int16:int64,int32:int64,"
+            # Spanner PostgreSQL numeric has no precision or scale.
+            "decimal(20,0):decimal,decimal(38,0):decimal,decimal(10,2):decimal,"
+            # Spanner does not have a timezone-naive datetime type.
+            "timestamp:timestamp('UTC')"
+        ),
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_column_validation_core_types_to_spanner_pg():
+    """PostgreSQL to Spanner PostgreSQL dvt_core_types column validation"""
+    cols = ",".join([_ for _ in DVT_CORE_TYPES_COLUMNS if _ != "id"])
+    column_validation_test(
+        tc="spanner-pg-conn",
+        tables="pso_data_validator.dvt_core_types",
+        sum_cols=cols,
+        min_cols=cols,
+        max_cols=cols,
+        avg_cols=cols,
+        std_cols=cols,
+    )
+
+
+@mock.patch(
+    "data_validation.state_manager.StateManager.get_connection_config",
+    new=mock_get_connection_config,
+)
+def test_row_validation_core_types_to_spanner_pg():
+    """PostgreSQL to Spanner PostgreSQL dvt_core_types row validation"""
+    cols = ",".join([_ for _ in DVT_CORE_TYPES_COLUMNS if _ != "id"])
+    row_validation_test(
+        tables="pso_data_validator.dvt_core_types",
+        tc="spanner-pg-conn",
+        hash=cols,
+    )
 
 
 ####################

@@ -229,11 +229,6 @@ class ConfigManager(object):
         return self._config.get(consts.CONFIG_CASE_INSENSITIVE_MATCH) or False
 
     @property
-    def max_recursive_query_size(self):
-        """Return Aggregates from Config"""
-        return self._config.get(consts.CONFIG_MAX_RECURSIVE_QUERY_SIZE, 50000)
-
-    @property
     def aggregates(self):
         """Return Aggregates from Config"""
         return self._config.get(consts.CONFIG_AGGREGATES, [])
@@ -451,7 +446,7 @@ class ConfigManager(object):
                 allow_list_yaml = gcs_helper.read_file(allow_list_file)
             except FileNotFoundError as e:
                 raise ValueError(
-                    "Cannot locate --allow-list-file: {allow_list_file}"
+                    f"Cannot locate --allow-list-file: {allow_list_file}"
                 ) from e
             allow_list_dict = yaml.safe_load(allow_list_yaml)
             full_allow_list.append(
@@ -710,6 +705,10 @@ class ConfigManager(object):
                 isinstance(source_type, dt.UUID) or isinstance(target_type, dt.UUID)
             )
 
+    def _is_float32(self, source_type: str, target_type: str) -> bool:
+        """Returns whether either source or target column is float32."""
+        return any(_ in ["float32", "!float32"] for _ in [source_type, target_type])
+
     def _is_db2_blob(self, source_column_name: str, target_column_name: str) -> bool:
         """Returns True when either source or target column is Db2 (LUW and z/OS) BLOB data type."""
         return self._is_raw_data_type(
@@ -939,7 +938,6 @@ class ConfigManager(object):
         """Append calculated field for length() or epoch_seconds(timestamp) for preprocessing before column validation aggregation."""
         depth = 0
         cast_type = None
-        final_cast_type = None
         if any(_ in ["json", "!json"] for _ in [column_type, target_column_type]):
             # JSON data which needs casting to string before we apply a length function.
             pre_calculated_config = self.build_and_append_pre_agg_calc_config(
@@ -956,15 +954,18 @@ class ConfigManager(object):
             depth = 1
             calc_func = consts.CALC_FIELD_LENGTH
 
+        elif self._is_uuid(column_type, target_column_type):
+            # This needs to come before the string and binary checks because the UUID may
+            # only be a UUID data type on one side, the other side can be a string (e.g.
+            # BigQuery) or binary (e.g. Oracle) column.
+            calc_func = consts.CONFIG_CAST
+            cast_type = consts.CONFIG_CAST_UUID_STRING
+
         elif column_type in ["string", "!string"]:
             if self._is_sql_server_text(source_column, target_column):
                 calc_func = consts.CALC_FIELD_BYTE_LENGTH
             else:
                 calc_func = consts.CALC_FIELD_LENGTH
-
-        elif self._is_uuid(column_type, target_column_type):
-            calc_func = consts.CONFIG_CAST
-            cast_type = consts.CONFIG_CAST_UUID_STRING
 
         elif column_type in ["binary", "!binary"]:
             calc_func = consts.CALC_FIELD_BYTE_LENGTH
@@ -988,10 +989,10 @@ class ConfigManager(object):
                 depth = 1
 
             calc_func = consts.CALC_FIELD_EPOCH_SECONDS
-            if agg_type == consts.CONFIG_TYPE_SUM:
-                # It is possible to exceed int64 when summing epoch_seconds therefore cast to string.
-                # See issue 1391 for details.
-                final_cast_type = "string"
+
+        elif self._is_float32(column_type, target_column_type):
+            calc_func = consts.CONFIG_CAST
+            cast_type = "float64"
 
         elif column_type == "int32" or column_type == "!int32":
             calc_func = consts.CONFIG_CAST
@@ -1019,47 +1020,8 @@ class ConfigManager(object):
             ),
             consts.CONFIG_TYPE: agg_type,
         }
-        if final_cast_type:
-            # Adding to dict this way to avoid adding a lot of empty cast attributes.
-            aggregate_config[consts.CONFIG_CAST] = final_cast_type
 
         return aggregate_config
-
-    def _decimal_column_too_big_for_pandas(
-        self,
-        source_column_ibis_type: dt.DataType,
-        target_column_ibis_type: dt.DataType,
-        margin: int = 0,
-    ) -> bool:
-        """Identifies numeric columns that will cause problems in a Pandas Dataframe.
-
-        i.e. are of greater precision than a 64bit int/real can hold.
-
-        margin: Allows us to lower the precision threshold. This is helpful when summing column
-                values that are okay by themselves but cumulativaly could overflow a 64bit value.
-        """
-        return bool(
-            (
-                (isinstance(source_column_ibis_type, dt.Int64) and margin > 0)
-                or (
-                    isinstance(source_column_ibis_type, dt.Decimal)
-                    and (
-                        source_column_ibis_type.precision is None
-                        or source_column_ibis_type.precision > (18 - margin)
-                    )
-                )
-            )
-            and (
-                (isinstance(target_column_ibis_type, dt.Int64) and margin > 0)
-                or (
-                    isinstance(target_column_ibis_type, dt.Decimal)
-                    and (
-                        target_column_ibis_type.precision is None
-                        or target_column_ibis_type.precision > (18 - margin)
-                    )
-                )
-            )
-        )
 
     def _key_column_needs_casting_to_string(
         self,
@@ -1071,12 +1033,8 @@ class ConfigManager(object):
             # This needs to come before binary check because Oracle
             # stores UUIDs (GUID) in binary columns.
             return consts.CONFIG_CAST_UUID_STRING
-        elif (
-            self._decimal_column_too_big_for_pandas(
-                source_column_ibis_type, target_column_ibis_type
-            )
-            or isinstance(source_column_ibis_type, dt.Binary)
-            or isinstance(target_column_ibis_type, dt.Binary)
+        elif isinstance(source_column_ibis_type, dt.Binary) or isinstance(
+            target_column_ibis_type, dt.Binary
         ):
             return "string"
         else:
@@ -1132,6 +1090,15 @@ class ConfigManager(object):
                     return True
             elif cast_to_bigint and column_type in ["int32", "!int32"]:
                 return True
+            elif self._is_float32(column_type, target_column_type) and agg_type in (
+                consts.CONFIG_TYPE_AVG,
+                consts.CONFIG_TYPE_STD,
+                consts.CONFIG_TYPE_SUM,
+            ):
+                # Engines return float32 sums in float32 and drivers render them differently,
+                # e.g. Oracle BINARY_FLOAT 370368.3125 vs PostgreSQL REAL 370368.3, so cast to
+                # float64 first.
+                return True
             elif column_type in [
                 "timestamp",
                 "!timestamp",
@@ -1168,6 +1135,12 @@ class ConfigManager(object):
                     if column not in arg_value
                 ]
                 arg_value = included_cols
+            else:
+                for column in dict.fromkeys(arg_value):
+                    if column not in casefold_source_columns:
+                        logging.warning(
+                            f"Skipping {agg_type} on {column} as column is not present in source table"
+                        )
 
             if supported_types:
                 # This mutates external supported_types, making it local as part of adding more values.
@@ -1256,20 +1229,6 @@ class ConfigManager(object):
                     ),
                     consts.CONFIG_TYPE: agg_type,
                 }
-                if self._decimal_column_too_big_for_pandas(
-                    source_column_ibis_type,
-                    target_column_ibis_type,
-                    margin=(2 if agg_type == consts.CONFIG_TYPE_SUM else 0),
-                ):
-                    if agg_type in (consts.CONFIG_TYPE_STD, consts.CONFIG_TYPE_AVG):
-                        # std and avg change the shape of the column result and we
-                        # can't know how to format them reliably, float64 is our best bet.
-                        # This may be lossy and generate false success validations.
-                        aggregate_config[consts.CONFIG_CAST] = "float64"
-                    else:
-                        # Other agg types should retain the shape of the results and can be
-                        # reliably formated as strings when the Pandas native types will overflow.
-                        aggregate_config[consts.CONFIG_CAST] = "string"
 
             aggregate_configs.append(aggregate_config)
 
@@ -1396,8 +1355,15 @@ class ConfigManager(object):
         return order_of_operations
 
     def _filter_columns_by_column_list(
-        self, casefold_columns: dict, col_list: list, exclude_cols: bool = False
+        self,
+        casefold_columns: dict,
+        col_list: list,
+        table_label: str,
+        exclude_cols: bool = False,
     ) -> dict:
+        """Filter casefold_columns by col_list, warning if any requested columns do not exist.
+
+        table_label is "source" or "target" and identifies the table in the warning."""
         if col_list:
             filter_list = [_.casefold() for _ in col_list]
             if exclude_cols:
@@ -1406,6 +1372,11 @@ class ConfigManager(object):
                     k: v for (k, v) in casefold_columns.items() if k not in filter_list
                 }
             else:
+                for column in dict.fromkeys(filter_list):
+                    if column not in casefold_columns:
+                        logging.warning(
+                            f"Requested column {column} is not present in {table_label} table"
+                        )
                 # Include columns based on col_list if provided
                 casefold_columns = {
                     k: v for (k, v) in casefold_columns.items() if k in filter_list
@@ -1494,10 +1465,10 @@ class ConfigManager(object):
         casefold_target_columns = {x.casefold(): str(x) for x in target_table.columns}
 
         casefold_source_columns = self._filter_columns_by_column_list(
-            casefold_source_columns, col_list
+            casefold_source_columns, col_list, "source"
         )
         casefold_target_columns = self._filter_columns_by_column_list(
-            casefold_target_columns, col_list
+            casefold_target_columns, col_list, "target"
         )
 
         (
@@ -1593,7 +1564,7 @@ class ConfigManager(object):
         source_table = self.get_source_ibis_calculated_table()
         casefold_source_columns = {_.casefold(): str(_) for _ in source_table.columns}
         casefold_source_columns = self._filter_columns_by_column_list(
-            casefold_source_columns, col_list, exclude_cols=exclude_cols
+            casefold_source_columns, col_list, "source", exclude_cols=exclude_cols
         )
         casefold_source_columns, _ = self._filter_columns_by_data_type(
             casefold_source_columns, casefold_source_columns

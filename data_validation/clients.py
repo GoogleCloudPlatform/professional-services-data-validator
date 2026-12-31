@@ -272,6 +272,7 @@ def get_ibis_table(client, schema_name, table_name, database_name=None):
     elif client.name in [
         "oracle",
         "postgres",
+        "spanner_postgres",
         "db2",
         "db2_zos",
         "mssql",
@@ -387,8 +388,12 @@ def _verify_connection(data_client) -> None:
     create an Engine in do_connect(); no network round-trip happens until first
     use. Without this, invalid credentials are not detected until the first
     query.
+
+    Non-SQLAlchemy backends (e.g. BigQuery) can opt in by implementing dvt_ping().
     """
-    if is_sqlalchemy_backend(data_client):
+    if hasattr(data_client, "dvt_ping"):
+        data_client.dvt_ping()
+    elif is_sqlalchemy_backend(data_client):
         with data_client.con.connect():
             pass
 

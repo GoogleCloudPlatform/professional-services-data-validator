@@ -14,10 +14,11 @@
 
 import os
 import ibis
-import pandas
+import ibis.expr.datatypes as dt
 import logging
 import re
 import datetime
+import decimal
 from typing import List, Dict, TYPE_CHECKING
 
 from data_validation import cli_tools, consts, exceptions, util
@@ -25,6 +26,7 @@ from data_validation.config_manager import ConfigManager
 from data_validation.query_builder.partition_row_builder import PartitionRowBuilder
 from data_validation.validation_builder import ValidationBuilder
 from data_validation.validation_builder import list_to_sublists
+from third_party.ibis.ibis_addon.literals import format_decimal_literal
 
 if TYPE_CHECKING:
     from argparse import Namespace
@@ -44,6 +46,25 @@ class PartitionBuilder:
         """Oracle date has a time portion - this function ensures we don't truncate the time when we really want it."""
         # The function name is a bit of a misnomer, it's checking if there is a time part.
         return value.hour + value.minute + value.second + value.microsecond == 0
+
+    @staticmethod
+    def _to_key_literal(key_column, raw_value):
+        """Build an Ibis boundary literal preserving Decimal precision and date/time semantics."""
+        # Oracle DATE may have a time component (issue #1474).
+        if (
+            key_column.type().is_date()
+            and isinstance(raw_value, datetime.datetime)
+            and PartitionBuilder._definitely_no_time_part(raw_value)
+        ):
+            return ibis.literal(raw_value.date())
+        if isinstance(raw_value, decimal.Decimal) and raw_value.is_finite():
+            # Ibis's inferred Decimal can round to 38 digits. Fixed-point text
+            # removes surplus fractional zeros without using the Decimal context.
+            value = decimal.Decimal(format_decimal_literal(raw_value))
+            _, digits, exponent = value.as_tuple()
+            scale = -exponent
+            return ibis.literal(value, type=dt.Decimal(max(len(digits), scale), scale))
+        return ibis.literal(raw_value)
 
     def _get_arg_config_dir(self) -> str:
         """Return String yaml config folder path."""
@@ -193,25 +214,19 @@ class PartitionBuilder:
             source_count = source_partition_row_builder.get_count()
             target_count = target_partition_row_builder.get_count()
 
-            # For some reason Teradata connector returns a dataframe with the count element,
-            # while the other connectors return a numpy.int64 value
-            if isinstance(source_count, pandas.DataFrame):
-                source_count = source_count.values[0][0]
-            if isinstance(target_count, pandas.DataFrame):
-                target_count = target_count.values[0][0]
+            if self.args.rows_per_partition is not None:
+                number_of_part = max(
+                    1,
+                    (source_count + self.args.rows_per_partition - 1)
+                    // self.args.rows_per_partition,
+                )
+                cli_tools.check_no_yaml_files(number_of_part, self.args.parts_per_file)
 
             if abs(source_count - target_count) > source_count * 0.1:
                 logging.warning(
                     "Source and Target table row counts vary by more than 10%,"
                     "partitioning may result in partitions with very different sizes"
                 )
-
-            # Decide on number of partitions after checking number requested is not > number of rows in source
-            number_of_part = (
-                self.args.partition_num
-                if self.args.partition_num < source_count
-                else source_count
-            )
 
             # First we number each row in the source table. Using row_number instead of ntile since it is
             # available on all platforms (Teradata does not support NTILE). For our purposes, it is likely
@@ -238,44 +253,57 @@ class PartitionBuilder:
             # Rownum table is just the primary key columns in the source table along with
             # an additional column with the row number associated with each row.
 
-            # This rather complicated expression below is a filter (where) clause condition that filters the row numbers
-            # that correspond to the first element of the partition. The number of a partition is
-            # ceiling(row number * # of partitions / total number of rows). The first element of the partition is where
-            # the remainder, i.e. row number * # of partitions % total number of rows is > 0 and <= number of partitions.
-            # The remainder function does not work well with Teradata, hence writing that out explicitly.
-            cond = (
-                rownum_table
-                if source_count == number_of_part
-                else (
-                    (
-                        rownum_table[consts.DVT_POS_COL] * number_of_part
-                        - (
-                            rownum_table[consts.DVT_POS_COL]
-                            * number_of_part
-                            / source_count
-                        ).floor()
-                        * source_count
+            if self.args.rows_per_partition is None:
+                # The first element of a partition is where the remainder of
+                # row number * number of partitions / total rows is > 0 and <= number of partitions.
+                # The remainder function does not work well with Teradata, hence writing that out explicitly.
+                number_of_part = min(self.args.partition_num, source_count)
+                cond = (
+                    rownum_table
+                    if source_count == number_of_part
+                    else (
+                        (
+                            rownum_table[consts.DVT_POS_COL] * number_of_part
+                            - (
+                                rownum_table[consts.DVT_POS_COL]
+                                * number_of_part
+                                / source_count
+                            ).floor()
+                            * source_count
+                        )
+                        <= number_of_part
                     )
-                    <= number_of_part
-                )
-                & (
-                    (
-                        rownum_table[consts.DVT_POS_COL] * number_of_part
-                        - (
-                            rownum_table[consts.DVT_POS_COL]
-                            * number_of_part
-                            / source_count
-                        ).floor()
-                        * source_count
+                    & (
+                        (
+                            rownum_table[consts.DVT_POS_COL] * number_of_part
+                            - (
+                                rownum_table[consts.DVT_POS_COL]
+                                * number_of_part
+                                / source_count
+                            ).floor()
+                            * source_count
+                        )
+                        > 0
                     )
-                    > 0
                 )
-            )
+            else:
+                row_number_from_zero = rownum_table[consts.DVT_POS_COL] - 1
+                cond = (
+                    row_number_from_zero
+                    - (row_number_from_zero / self.args.rows_per_partition).floor()
+                    * self.args.rows_per_partition
+                ) == 0
             first_keys_table = rownum_table[cond].order_by(source_pks)
 
             # Up until this point, we have built the table expression, have not executed the query yet.
-            # The query is now executed to find the first element of each partition
-            first_elements = first_keys_table.execute().to_numpy()
+            # Fetch with PyArrow to preserve exact Python types (e.g. large Decimal and integer keys).
+            first_keys_arrow = config_manager.source_client.to_pyarrow(first_keys_table)
+            key_columns = [first_keys_arrow[key].to_pylist() for key in source_pks]
+            first_elements = list(zip(*key_columns))
+            if len(first_elements) <= 1:
+                master_filter_list.append([["1 = 1"], ["1 = 1"]])
+                continue
+
             # The objective is to generate the SQL expression string that is saved in the yaml file as a
             # filters property. This SQL expression is used as a filter during validation to ensure
             # that the yaml file is only validating the specific partition. This string is backend specific as
@@ -291,56 +319,41 @@ class PartitionBuilder:
             source_where_list = []
             target_where_list = []
 
-            # Given a list of primary keys and corresponding values, the following lambda function builds the filter expression
-            # to find all rows before the row containing the values in the sort order. The next function geq_value, finds all
-            # rows after the row containing the values in the sort order, including the row specified by values.
+            # Given a list of primary keys and corresponding values, the following functions build the filter
+            # expression to find all rows before (less_than_value) or at/after (geq_value) the row
+            # containing the values in the sort order.
 
             def less_than_value(table, keys, values):
                 key_column = table.__getattr__(keys[0])
-                # Due to issue 1474, the type can be datetime.datetime or datetime.date
-                value = (
-                    values[0].date()
-                    if key_column.type().is_date()
-                    and isinstance(values[0], datetime.datetime)
-                    and self._definitely_no_time_part(values[0])
-                    else values[0]
-                )
+                key_literal = self._to_key_literal(key_column, values[0])
                 if len(keys) == 1:
-                    return key_column < ibis.literal(value)
+                    return key_column < key_literal
                 else:
-                    return (key_column < ibis.literal(value)) | (
-                        (key_column == ibis.literal(value))
+                    return (key_column < key_literal) | (
+                        (key_column == key_literal)
                         & less_than_value(table, keys[1:], values[1:])
                     )
 
             def geq_value(table, keys, values):
                 key_column = table.__getattr__(keys[0])
-                # Due to issue 1474, the type can be datetime.datetime or datetime.date
-                value = (
-                    values[0].date()
-                    if key_column.type().is_date()
-                    and isinstance(values[0], datetime.datetime)
-                    and self._definitely_no_time_part(values[0])
-                    else values[0]
-                )
-
+                key_literal = self._to_key_literal(key_column, values[0])
                 if len(keys) == 1:
-                    return key_column >= ibis.literal(value)
+                    return key_column >= key_literal
                 else:
-                    return (key_column > ibis.literal(value)) | (
-                        (key_column == ibis.literal(value))
+                    return (key_column > key_literal) | (
+                        (key_column == key_literal)
                         & geq_value(table, keys[1:], values[1:])
                     )
 
             filter_source_clause = less_than_value(
                 source_table,
                 source_pks,
-                first_elements[1, : len(source_pks)],
+                first_elements[1],
             )
             filter_target_clause = less_than_value(
                 target_table,
                 target_pks,
-                first_elements[1, : len(target_pks)],
+                first_elements[1],
             )
             source_where_list.append(
                 self._extract_where(
@@ -355,24 +368,24 @@ class PartitionBuilder:
                 )
             )
 
-            for i in range(1, first_elements.shape[0] - 1):
+            for i in range(1, len(first_elements) - 1):
                 filter_source_clause = geq_value(
                     source_table,
                     source_pks,
-                    first_elements[i, : len(source_pks)],
+                    first_elements[i],
                 ) & less_than_value(
                     source_table,
                     source_pks,
-                    first_elements[i + 1, : len(source_pks)],
+                    first_elements[i + 1],
                 )
                 filter_target_clause = geq_value(
                     target_table,
                     target_pks,
-                    first_elements[i, : len(target_pks)],
+                    first_elements[i],
                 ) & less_than_value(
                     target_table,
                     target_pks,
-                    first_elements[i + 1, : len(target_pks)],
+                    first_elements[i + 1],
                 )
                 source_where_list.append(
                     self._extract_where(
@@ -389,12 +402,12 @@ class PartitionBuilder:
             filter_source_clause = geq_value(
                 source_table,
                 source_pks,
-                first_elements[len(first_elements) - 1, : len(source_pks)],
+                first_elements[-1],
             )
             filter_target_clause = geq_value(
                 target_table,
                 target_pks,
-                first_elements[len(first_elements) - 1, : len(target_pks)],
+                first_elements[-1],
             )
             source_where_list.append(
                 self._extract_where(

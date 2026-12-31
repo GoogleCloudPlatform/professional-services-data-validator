@@ -12,8 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from unittest import mock
+
 import ibis.expr.datatypes as dt
 import pytest
+import sqlalchemy as sa
+from sqlalchemy.dialects import oracle
 
 from third_party.ibis.ibis_addon import api
 
@@ -201,3 +205,58 @@ def test_check_ifnull_default_literal_valid(valid_val: str):
 def test_check_ifnull_default_literal_invalid(invalid_val):
     with pytest.raises(ValueError, match="contains invalid characters"):
         api.check_ifnull_default_literal(invalid_val)
+
+
+class _FakeAlchemyBackend:
+    """Just enough of an Ibis Alchemy backend for
+    dvt_handle_failed_column_type_inference()."""
+
+    def __init__(self, metadata):
+        self._metadata_rows = metadata
+        self.inspector = mock.Mock()
+        self.con = mock.Mock(dialect=oracle.dialect())
+        self.compiler = mock.Mock()
+        self.compiler.translator_class._quote_column_names = None
+
+    def _metadata(self, quoted_name):
+        yield from self._metadata_rows
+
+
+def test_dvt_handle_failed_column_type_inference_unquoted():
+    # Oracle reports the upper case name, SQLAlchemy keeps it in lower case.
+    table = sa.Table(
+        "TAB1",
+        sa.MetaData(),
+        sa.Column("id", sa.Integer),
+        sa.Column("warranty_span", sa.types.NullType()),
+    )
+    backend = _FakeAlchemyBackend(
+        [("ID", dt.Int64()), ("WARRANTY_SPAN", dt.Interval(unit="s"))]
+    )
+
+    table = api.dvt_handle_failed_column_type_inference(
+        backend, table, frozenset({"warranty_span"})
+    )
+
+    assert [_.name for _ in table.columns] == ["id", "warranty_span"]
+    assert not isinstance(table.c["warranty_span"].type, sa.types.NullType)
+
+
+def test_dvt_handle_failed_column_type_inference_quoted_mixed_case():
+    # A quoted mixed case column keeps its exact name in SQLAlchemy and in Oracle.
+    table = sa.Table(
+        "TAB1",
+        sa.MetaData(),
+        sa.Column("MetricID", sa.Integer),
+        sa.Column("WarrantySpan", sa.types.NullType()),
+    )
+    backend = _FakeAlchemyBackend(
+        [("MetricID", dt.Int64()), ("WarrantySpan", dt.Interval(unit="s"))]
+    )
+
+    table = api.dvt_handle_failed_column_type_inference(
+        backend, table, frozenset({"WarrantySpan"})
+    )
+
+    assert [_.name for _ in table.columns] == ["MetricID", "WarrantySpan"]
+    assert not isinstance(table.c["WarrantySpan"].type, sa.types.NullType)

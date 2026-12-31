@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import ibis.expr.datatypes as dt
+from ibis.backends.bigquery.registry import _literal as base_literal
+
+from third_party.ibis.ibis_addon.literals import format_googlesql_numeric_literal
 
 
 def format_hashbytes(translator, op):
@@ -72,3 +74,27 @@ def extract_epoch_seconds(translator, op):
     if arg.dtype.is_date() or (arg.dtype.is_timestamp() and arg.dtype.timezone is None):
         return f"UNIX_SECONDS(CAST({arg_formatted} AS TIMESTAMP))"
     return f"UNIX_SECONDS({arg_formatted})"
+
+
+def format_literal(translator, op):
+    """Format literals for BigQuery SQL.
+
+    Fixes Decimal literal rendering in BigQuery by:
+    1. Using a fixed-point string without trailing fractional zeros instead of
+       scientific notation strings (e.g. 3.23E+29) which BigQuery cannot parse.
+    2. Choosing BIGNUMERIC when precision > 38, scale > 9, or integer digits > 29,
+       which exceed standard BigQuery NUMERIC bounds.
+    """
+    dtype = op.dtype
+    value = op.value
+
+    if dtype.is_decimal() and value is not None:
+        if value.is_nan():
+            return "CAST('NaN' AS FLOAT64)"
+        elif value.is_infinite():
+            prefix = "-" * value.is_signed()
+            return f"CAST('{prefix}inf' AS FLOAT64)"
+        else:
+            return format_googlesql_numeric_literal(value, dtype)
+
+    return base_literal(translator, op)

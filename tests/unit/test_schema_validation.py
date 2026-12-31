@@ -494,6 +494,34 @@ def test_schema_validation_decimal_precision_mismatch(module_under_test):
     )
 
 
+@pytest.mark.parametrize(
+    "source_type,target_type,expected_status",
+    [
+        # The target holds every source value.
+        ("decimal(10,2)", "decimal(12,2)", consts.VALIDATION_STATUS_SUCCESS),
+        ("decimal(10,2)", "decimal(12,4)", consts.VALIDATION_STATUS_SUCCESS),
+        ("decimal(29,0)", "decimal(38,9)", consts.VALIDATION_STATUS_SUCCESS),
+        ("decimal(38,0)", "decimal(76,38)", consts.VALIDATION_STATUS_SUCCESS),
+        # The target precision is not lower but it holds fewer digits before the decimal point.
+        ("decimal(10,2)", "decimal(12,6)", consts.VALIDATION_STATUS_FAIL),
+        ("decimal(30,0)", "decimal(38,9)", consts.VALIDATION_STATUS_FAIL),
+        ("decimal(38,2)", "decimal(38,9)", consts.VALIDATION_STATUS_FAIL),
+        # The target holds fewer digits after the decimal point.
+        ("decimal(10,2)", "decimal(12,1)", consts.VALIDATION_STATUS_FAIL),
+        # Different data types.
+        ("timestamp(6)", "decimal(10,2)", consts.VALIDATION_STATUS_FAIL),
+        ("decimal(10,2)", "timestamp(6)", consts.VALIDATION_STATUS_FAIL),
+    ],
+)
+def test_schema_validation_target_holds_source_values(
+    module_under_test, source_type, target_type, expected_status
+):
+    results = module_under_test.schema_validation_matching(
+        {"amount": source_type}, {"amount": target_type}, [], ""
+    )
+    assert results == [["amount", "amount", source_type, target_type, expected_status]]
+
+
 def test_execute(module_under_test, ibis_pandas, fs):
     num_rows = 1
     source_data = _generate_fake_data(rows=num_rows, second_range=0)

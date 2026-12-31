@@ -15,6 +15,7 @@
 import copy
 import pytest
 from unittest import mock
+import ibis
 import ibis.expr.datatypes as dt
 
 from data_validation import consts
@@ -210,6 +211,11 @@ def module_under_test():
     return config_manager
 
 
+def _warnings(caplog):
+    """Return captured warning messages regardless of the root logger level."""
+    return [_.getMessage() for _ in caplog.records if _.levelname == "WARNING"]
+
+
 def test_import(module_under_test):
     """Test import cleanly"""
     assert module_under_test is not None
@@ -374,6 +380,74 @@ def test_build_config_aggregates_no_match(module_under_test):
     assert not aggregate_configs
 
 
+@pytest.mark.parametrize(
+    "columns,exclude_cols,expected_columns,expected_warnings",
+    [
+        (
+            ["a", "Nope", "nope"],
+            False,
+            ["a"],
+            ["Skipping count on nope as column is not present in source table"],
+        ),
+        (["A", "b"], False, ["a", "b"], []),
+        (None, False, ["a", "b", "c", "d"], []),
+        (["a", "nope"], True, ["b", "c", "d"], []),
+    ],
+)
+def test_build_config_aggregates_missing_column_warning(
+    module_under_test,
+    caplog,
+    columns,
+    exclude_cols,
+    expected_columns,
+    expected_warnings,
+):
+    """Requested columns that do not exist are skipped with a warning."""
+    config_manager = module_under_test.ConfigManager(
+        copy.copy(SAMPLE_CONFIG), MockIbisClient(), MockIbisClient(), verbose=False
+    )
+    aggregate_configs = config_manager.build_config_column_aggregates(
+        "count", columns, exclude_cols, None
+    )
+    assert [
+        _[consts.CONFIG_SOURCE_COLUMN] for _ in aggregate_configs
+    ] == expected_columns
+    assert _warnings(caplog) == expected_warnings
+
+
+def test_build_config_aggregates_float32_cast_to_float64(module_under_test):
+    """sum/avg/std on float32 (either side) are cast to float64 first, min/max are not."""
+    config_manager = module_under_test.ConfigManager(
+        copy.deepcopy(SAMPLE_CONFIG), MockIbisClient(), MockIbisClient(), verbose=False
+    )
+    source = ibis.table([("f32", "float32"), ("f64", "float64")], name="s")
+    target = ibis.table([("f32", "float64"), ("f64", "float32")], name="t")
+    with mock.patch.object(
+        config_manager, "get_source_ibis_table", return_value=source
+    ), mock.patch.object(config_manager, "get_target_ibis_table", return_value=target):
+        for agg_type in ("sum", "avg", "std"):
+            aggregate_configs = config_manager.build_config_column_aggregates(
+                agg_type, ["f32", "f64"], False, []
+            )
+            assert [_[consts.CONFIG_SOURCE_COLUMN] for _ in aggregate_configs] == [
+                "cast_float64__f32",
+                "cast_float64__f64",
+            ]
+        for agg_type in ("min", "max"):
+            aggregate_configs = config_manager.build_config_column_aggregates(
+                agg_type, ["f32", "f64"], False, []
+            )
+            assert [_[consts.CONFIG_SOURCE_COLUMN] for _ in aggregate_configs] == [
+                "f32",
+                "f64",
+            ]
+    calculated_fields = config_manager.calculated_fields
+    assert [
+        (_[consts.CONFIG_FIELD_ALIAS], _[consts.CONFIG_DEFAULT_CAST])
+        for _ in calculated_fields
+    ] == [("cast_float64__f32", "float64"), ("cast_float64__f64", "float64")]
+
+
 def test_build_config_count_aggregate(module_under_test):
     config_manager = module_under_test.ConfigManager(
         copy.copy(SAMPLE_CONFIG), MockIbisClient(), MockIbisClient(), verbose=False
@@ -404,7 +478,8 @@ def test_get_yaml_validation_block(module_under_test):
     assert list(yaml_config.keys()) == expected_validation_keys
 
 
-def test_get_result_handler(module_under_test):
+@mock.patch("data_validation.clients.get_google_bigquery_client")
+def test_get_result_handler(mock_get_client, module_under_test):
     config_manager = module_under_test.ConfigManager(
         SAMPLE_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
     )
@@ -498,54 +573,40 @@ def test__get_comparison_max_col_length(module_under_test):
     ), f"Column name should contain ID 902: {new_identifier}"
 
 
-def test__decimal_column_too_big_for_pandas(module_under_test):
+@pytest.mark.parametrize(
+    "source_type,target_type,expected_cast",
+    [
+        # Decimals are not cast to string, regardless of precision.
+        (dt.Decimal(10, 2), dt.Decimal(10, 2), None),
+        (dt.Decimal(20, 0), dt.Decimal(20, 0), None),
+        (dt.Decimal(38, 10), dt.Decimal(38, 10), None),
+        (dt.Decimal(38, 0), dt.Decimal(76, 38), None),
+        (dt.Decimal(None, None), dt.Decimal(38, 0), None),
+        (dt.Decimal(20, 0), dt.Int64(), None),
+        # Other non-binary key types are not cast.
+        (dt.Int64(), dt.Int64(), None),
+        (dt.String(), dt.String(), None),
+        # Binary on either side is cast to string.
+        (dt.Binary(), dt.Binary(), "string"),
+        (dt.Binary(), dt.String(), "string"),
+        (dt.String(), dt.Binary(), "string"),
+        # UUID on either side takes precedence over binary.
+        (dt.UUID(), dt.Binary(), consts.CONFIG_CAST_UUID_STRING),
+        (dt.Binary(), dt.UUID(), consts.CONFIG_CAST_UUID_STRING),
+        (dt.String(), dt.UUID(), consts.CONFIG_CAST_UUID_STRING),
+    ],
+)
+def test__key_column_needs_casting_to_string(
+    module_under_test, source_type, target_type, expected_cast
+):
+    """Verify only binary and UUID key columns require a string cast."""
     config_manager = module_under_test.ConfigManager(
         SAMPLE_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
     )
-
-    # Both smaller is ok for Pandas.
-    c1 = dt.Decimal(1, 0)
-    c2 = dt.Decimal(1, 0)
-    assert not config_manager._decimal_column_too_big_for_pandas(c1, c2)
-    c1 = dt.Int32()
-    c2 = dt.Int32()
-    assert not config_manager._decimal_column_too_big_for_pandas(c1, c2)
-    c1 = dt.Int64()
-    c2 = dt.Int64()
-    assert not config_manager._decimal_column_too_big_for_pandas(c1, c2)
-
-    # Either smaller means the actual data must be ok for Pandas.
-    c1 = dt.Decimal(20, 0)
-    c2 = dt.Decimal(1, 0)
-    assert not config_manager._decimal_column_too_big_for_pandas(c1, c2)
-    c1 = dt.Decimal(1, 0)
-    c2 = dt.Decimal(20, 0)
-    assert not config_manager._decimal_column_too_big_for_pandas(c1, c2)
-    c1 = dt.Int64()
-    c2 = dt.Decimal(20, 0)
-    assert not config_manager._decimal_column_too_big_for_pandas(c1, c2)
-    c1 = dt.Decimal(20, 0)
-    c2 = dt.Int64()
-    assert not config_manager._decimal_column_too_big_for_pandas(c1, c2)
-    # Both unsuitable for Pandas.
-    c1 = dt.Decimal(20, 0)
-    c2 = dt.Decimal(20, 0)
-    assert config_manager._decimal_column_too_big_for_pandas(c1, c2)
-    c1 = dt.Decimal(38, 10)
-    c2 = dt.Decimal(38, 10)
-    assert config_manager._decimal_column_too_big_for_pandas(c1, c2)
-
-
-def test__decimal_column_too_big_for_pandas_margin(module_under_test):
-    config_manager = module_under_test.ConfigManager(
-        SAMPLE_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
+    assert (
+        config_manager._key_column_needs_casting_to_string(source_type, target_type)
+        == expected_cast
     )
-    # Both smaller means the actual data must be ok for Pandas.
-    c1 = dt.Decimal(16, 0)
-    c2 = dt.Decimal(16, 0)
-    assert not config_manager._decimal_column_too_big_for_pandas(c1, c2)
-    # Same inputs but with margin to spot precision might be an issue for Pandas.
-    assert config_manager._decimal_column_too_big_for_pandas(c1, c2, margin=5)
 
 
 def test_build_dependent_aliases(module_under_test):
@@ -558,6 +619,24 @@ def test_build_dependent_aliases(module_under_test):
     concat_config = dependent_aliases[-2]
     assert concat_config["source_reference"] == [
         "rstrip__ifnull__cast__a",
+    ]
+
+
+def test_build_dependent_aliases_missing_column_warning(module_under_test, caplog):
+    """Requested columns that do not exist are ignored with a warning."""
+    config_manager = module_under_test.ConfigManager(
+        SAMPLE_ROW_CONFIG_DEP_ALIASES, MockIbisClient(), MockIbisClient(), verbose=False
+    )
+
+    expected_aliases = config_manager.build_dependent_aliases("hash", ["A"])
+    config_manager.build_dependent_aliases("hash", None)
+    assert _warnings(caplog) == []
+
+    dependent_aliases = config_manager.build_dependent_aliases("hash", ["a", "nope"])
+    assert dependent_aliases == expected_aliases
+    assert _warnings(caplog) == [
+        "Requested column nope is not present in source table",
+        "Requested column nope is not present in target table",
     ]
 
 
@@ -579,7 +658,7 @@ def test_get_none_run_id(module_under_test):
     "data_validation.config_manager.ConfigManager.get_source_ibis_calculated_table",
     new=lambda x: MockIbisTable(),
 )
-def test_build_comp_fields(module_under_test):
+def test_build_comp_fields(module_under_test, caplog):
     config_manager = module_under_test.ConfigManager(
         SAMPLE_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
     )
@@ -591,25 +670,25 @@ def test_build_comp_fields(module_under_test):
     # Column "e" does not exists and therefore should not be in the list, even though
     # it was requested.
     assert comparison_fields == {"a": "a", "c": "c"}
+    assert _warnings(caplog) == ["Requested column e is not present in source table"]
 
 
 @mock.patch(
     "data_validation.config_manager.ConfigManager.get_source_ibis_calculated_table",
     new=lambda x: MockIbisTable(),
 )
-def test_build_comp_fields_exclude_columns(module_under_test):
+def test_build_comp_fields_exclude_columns(module_under_test, caplog):
     config_manager = module_under_test.ConfigManager(
         SAMPLE_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
     )
 
     comparison_fields = config_manager.build_comp_fields(
-        [
-            "a",
-        ],
+        ["a", "e"],
         True,
     )
     # Column "a" was excluded and therefore should not be in the list.
     assert comparison_fields == {"b": "b", "c": "c", "d": "d"}
+    assert _warnings(caplog) == []
 
 
 @pytest.mark.parametrize(
@@ -629,6 +708,34 @@ def test_config_manager_is_uuid(
     )
 
     assert config_manager._is_uuid(source_type, target_type) == expected_result
+
+
+@pytest.mark.parametrize(
+    ("source_type,target_type,expected_calc,expected_cast"),
+    (
+        ("uuid", "string", consts.CONFIG_CAST, consts.CONFIG_CAST_UUID_STRING),
+        # UUID stored as a string in the source but a UUID type in the target (issue-1881).
+        ("string", "uuid", consts.CONFIG_CAST, consts.CONFIG_CAST_UUID_STRING),
+        ("!string", "!uuid", consts.CONFIG_CAST, consts.CONFIG_CAST_UUID_STRING),
+        ("binary", "uuid", consts.CONFIG_CAST, consts.CONFIG_CAST_UUID_STRING),
+        ("string", "string", consts.CALC_FIELD_LENGTH, None),
+    ),
+)
+def test_append_pre_agg_calc_field_uuid(
+    module_under_test, source_type, target_type, expected_calc, expected_cast
+):
+    """A UUID on either side is cast to a UUID string rather than measured by length."""
+    config_manager = module_under_test.ConfigManager(
+        copy.deepcopy(SAMPLE_CONFIG), MockIbisClient(), MockIbisClient(), verbose=False
+    )
+
+    config_manager.append_pre_agg_calc_field(
+        "col_a", "col_a", "min", source_type, target_type, 0
+    )
+
+    calc_fields = config_manager.config[consts.CONFIG_CALCULATED_FIELDS]
+    assert [_[consts.CONFIG_TYPE] for _ in calc_fields] == [expected_calc]
+    assert calc_fields[0].get(consts.CONFIG_DEFAULT_CAST) == expected_cast
 
 
 @pytest.mark.parametrize(
@@ -859,3 +966,14 @@ def test_auto_list_primary_keys(module_under_test, source_pks, target_pks, expec
         SAMPLE_ROW_CONFIG, source_client, target_client, verbose=False
     )
     assert config_manager.auto_list_primary_keys() == expected
+
+
+def test_append_allow_list_missing_file(module_under_test):
+    config_manager = module_under_test.ConfigManager(
+        SAMPLE_ROW_CONFIG, MockIbisClient(), MockIbisClient(), verbose=False
+    )
+    with mock.patch.object(
+        module_under_test.gcs_helper, "read_file", side_effect=FileNotFoundError
+    ):
+        with pytest.raises(ValueError, match="allow-list-file: missing.yaml"):
+            config_manager.append_allow_list(None, "missing.yaml")

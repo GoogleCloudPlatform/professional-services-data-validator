@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import time
 from unittest import mock
 
 import pytest
@@ -22,6 +23,8 @@ import ibis.backends.pandas
 from ibis.backends.pandas import BasePandasBackend as PandasBackend
 
 from data_validation import clients, consts, exceptions
+from third_party.ibis.ibis_bigquery import DVT_PING_TIMEOUT_SECONDS
+from third_party.ibis.ibis_spanner_postgres import SpannerPostgresBackend
 
 try:
     import ibm_db_sa
@@ -108,6 +111,19 @@ class RecordingSpannerClient:
         return table_name
 
 
+class RecordingSpannerPostgresClient:
+    name = "spanner_postgres"
+
+    def table(self, table_name, database=None, schema=None):
+        return table_name, database, schema
+
+    def get_schema(self, table_name, schema=None):
+        return table_name, schema
+
+    def _get_schema_using_query(self, query_str):
+        return query_str
+
+
 def _create_table_file(table_path, data):
     """Write JSON data to given file."""
     with open(table_path, "w") as f:
@@ -132,8 +148,12 @@ def test_get_all_tables():
 
 def test_get_bigquery_client_sets_user_agent():
     mock_credentials = mock.create_autospec(credentials.Credentials)
+    mock_credentials.universe_domain = "googleapis.com"
     ibis_client = clients.get_bigquery_client(
-        "test-project", dataset_id="some_dataset", credentials=mock_credentials
+        "test-project",
+        dataset_id="some_dataset",
+        credentials=mock_credentials,
+        billing_project_id="test-billing-project",
     )
     user_agent = ibis_client.client._connection._client_info.to_user_agent()
     assert "google-pso-tool/data-validator" in user_agent
@@ -229,6 +249,39 @@ def test_get_ibis_table_schema_ignores_spanner_schema():
     assert schema == TABLE_NAME
 
 
+def test_spanner_postgres_not_sqlalchemy_backend():
+    """SpannerPostgresBackend subclasses BaseAlchemyBackend but has no Engine.
+
+    If DVT treated it as a SQLAlchemy backend it would call methods on con, which is None.
+    """
+    client = SpannerPostgresBackend()
+
+    assert client.con is None
+    assert clients.is_sqlalchemy_backend(client) is False
+
+
+def test_get_ibis_table_passes_spanner_postgres_schema():
+    client = RecordingSpannerPostgresClient()
+
+    table = clients.get_ibis_table(client, "pso_data_validator", TABLE_NAME)
+
+    assert table == (TABLE_NAME, None, "pso_data_validator")
+
+
+def test_get_ibis_table_schema_passes_spanner_postgres_schema():
+    client = RecordingSpannerPostgresClient()
+
+    schema = clients.get_ibis_table_schema(client, "pso_data_validator", TABLE_NAME)
+
+    assert schema == (TABLE_NAME, "pso_data_validator")
+
+
+def test_get_ibis_query_schema_calls_spanner_postgres_private_method():
+    client = RecordingSpannerPostgresClient()
+
+    assert clients.get_ibis_query_schema(client, "SELECT 1") == "SELECT 1"
+
+
 def test_import_oracle_client():
     try:
         from third_party.ibis.ibis_oracle.api import oracle_connect  # noqa: F401
@@ -270,6 +323,82 @@ else:
             exceptions.DataClientConnectionFailure, match=r".*pip install ibm_db_sa"
         ):
             clients.get_data_client(DB2_CONN_CONFIG)
+
+
+def test_verify_connection_uses_dvt_ping():
+    data_client = mock.MagicMock(spec=["dvt_ping"])
+
+    clients._verify_connection(data_client)
+
+    data_client.dvt_ping.assert_called_once_with()
+
+
+@mock.patch("google.cloud.bigquery.Client.query")
+def test_get_bigquery_data_client_verify_connection(mock_query):
+    mock_credentials = mock.create_autospec(credentials.Credentials)
+    mock_credentials.universe_domain = "googleapis.com"
+    conn_config = {
+        consts.SOURCE_TYPE: consts.SOURCE_TYPE_BIGQUERY,
+        consts.PROJECT_ID: "test-project",
+        consts.BILLING_PROJECT_ID: "test-project",
+    }
+
+    with mock.patch(
+        "google.auth.default", return_value=(mock_credentials, "test-project")
+    ):
+        clients.get_data_client(conn_config, verify_connection=True)
+
+    mock_query.assert_called_once()
+    assert mock_query.call_args.args == ("SELECT 1",)
+    job_config = mock_query.call_args.kwargs["job_config"]
+    assert job_config.dry_run is True
+    assert job_config.use_query_cache is False
+    assert mock_query.call_args.kwargs["timeout"] == DVT_PING_TIMEOUT_SECONDS
+    assert mock_query.call_args.kwargs["retry"].timeout == DVT_PING_TIMEOUT_SECONDS
+    assert mock_query.call_args.kwargs["job_retry"] is None
+
+
+@mock.patch("third_party.ibis.ibis_bigquery.DVT_PING_TIMEOUT_SECONDS", 1)
+def test_get_bigquery_data_client_verify_connection_does_not_wait_long():
+    mock_credentials = mock.create_autospec(credentials.Credentials)
+    mock_credentials.universe_domain = "googleapis.com"
+    conn_config = {
+        consts.SOURCE_TYPE: consts.SOURCE_TYPE_BIGQUERY,
+        consts.PROJECT_ID: "test-project",
+        consts.BILLING_PROJECT_ID: "test-project",
+        # Nothing listens on this port, so every call fails.
+        consts.API_ENDPOINT: "http://127.0.0.1:9",
+    }
+
+    start = time.monotonic()
+    with mock.patch(
+        "google.auth.default", return_value=(mock_credentials, "test-project")
+    ):
+        with pytest.raises(exceptions.DataClientConnectionFailure):
+            clients.get_data_client(conn_config, verify_connection=True)
+
+    assert time.monotonic() - start < 15
+
+
+@mock.patch("google.cloud.bigquery.Client.query")
+def test_get_bigquery_data_client_connection_failure(mock_query):
+    mock_query.side_effect = Exception("Not found: Project invalid-project")
+    mock_credentials = mock.create_autospec(credentials.Credentials)
+    mock_credentials.universe_domain = "googleapis.com"
+    conn_config = {
+        consts.SOURCE_TYPE: consts.SOURCE_TYPE_BIGQUERY,
+        consts.PROJECT_ID: "invalid-project",
+        consts.BILLING_PROJECT_ID: "invalid-project",
+    }
+
+    with mock.patch(
+        "google.auth.default", return_value=(mock_credentials, "test-project")
+    ):
+        with pytest.raises(
+            exceptions.DataClientConnectionFailure,
+            match=r'Connection Type "BigQuery" could not connect: Not found',
+        ):
+            clients.get_data_client(conn_config, verify_connection=True)
 
 
 @mock.patch("third_party.ibis.ibis_mssql.sa.event.listens_for")

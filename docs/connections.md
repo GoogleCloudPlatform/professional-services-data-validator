@@ -69,6 +69,12 @@ data-validation connections delete -c CONN_NAME
 data-validation connections describe -c CONN_NAME
 ```
 
+## Test an existing connection
+
+```sh
+data-validation connections test -c CONN_NAME
+```
+
 ## List supported connection types
 
 ```sh
@@ -150,12 +156,16 @@ BigQuery is a [Client based API](https://docs.cloud.google.com/docs/quotas/quota
 
 ## Google Spanner
 
+GoogleSQL and PostgreSQL dialect databases are both supported. DVT detects the dialect when it connects, the connection details are the same for both.
+
+In a PostgreSQL dialect database the schema part of a table name is a PostgreSQL schema, for example `-tbls=my_schema.my_table`, and table names are case sensitive. In a GoogleSQL dialect database the schema part is ignored.
+
 ```
 data-validation connections add
     [--secret-manager-type <None|GCP>]                  Secret Manager type (None, GCP)
     [--secret-manager-project-id SECRET_PROJECT_ID]     Secret Manager project ID
     --connection-name CONN_NAME Spanner                 Connection name
-    --project-id MY_PROJECT                             Project ID where BQ data resides
+    --project-id MY_PROJECT                             Project ID where Spanner data resides
     --instance-id MY_INSTANCE                           Spanner instance to connect to
     --database-id MY-DB                                 Spanner database (schema) to connect to
     [--google-service-account-key-path PATH_TO_SA_KEY]  (Deprecated) Path to SA key, use
