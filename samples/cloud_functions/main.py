@@ -37,7 +37,11 @@ def main(request):
         validator = DataValidation(config)
         df = validator.execute()
 
-        return _clean_dataframe(df)
+        return _clean_dataframe(df), 200, {"Content-Type": "application/json"}
     except Exception:
         logging.exception("An error occurred during validation")
-        return "An internal server error occurred.", 500
+        return (
+            "An internal server error occurred.",
+            500,
+            {"Content-Type": "text/plain; charset=utf-8"},
+        )
