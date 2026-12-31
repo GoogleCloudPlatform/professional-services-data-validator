@@ -823,7 +823,7 @@ target tables.
 
 In many cases, validations (e.g. count, min, max etc) produce one row per table. The comparison between the source
 and target table is to compare the value for each column in the source with the value of the column in the target.
-`grouped-columns` validation and `validate row` produce multiple rows per table. Data Validation Tool needs one or more columns to uniquely identify each row so the source and target can be compared. Data Validation Tool refers to these columns as primary keys. These do not need to be primary keys in the table. The only requirement is that the keys uniquely identify the row in the results.
+`grouped-columns` validation and `validate row` produce multiple rows per table. Data Validation Tool needs one or more columns to uniquely identify each row so the source and target can be compared. Data Validation Tool refers to these columns as primary keys. These do not need to be primary keys in the table. The only requirement is that the keys uniquely identify the row in the results. `validate row` logs a warning when they do not, because extra copies of a row are not reported as failures.
 
 These columns are inferred, where possible, from the source/target table or can be provided via the `--primary-keys` flag.
 

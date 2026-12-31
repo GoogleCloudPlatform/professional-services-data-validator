@@ -723,6 +723,62 @@ def test_generate_report_row_validation_composite_primary_keys_order(
     assert report[consts.CONFIG_PRIMARY_KEYS].to_pylist() == ["{id, region}"] * 2
 
 
+@pytest.mark.parametrize(
+    ("source_keys", "target_keys", "expected"),
+    [
+        ([1, 2, 3], [1, 2, 3], []),
+        # A key missing on one side is a failure already, not a repeated key.
+        ([1, 2, 3], [1, 2], []),
+        ([1, 2, 3], [1, 2, 2, 3], [("target", 1, 2)]),
+        ([1, 1, 1, 2, 2, 3], [1, 2, 3], [("source", 2, 5)]),
+        ([1, 1], [1, 1], [("source", 1, 2), ("target", 1, 2)]),
+        # NULL keys match each other in the join, but not the fill value 0.
+        ([None, 0], [None, None, 0], [("target", 1, 2)]),
+    ],
+)
+def test_generate_report_row_validation_warns_about_repeated_keys(
+    module_under_test, caplog, source_keys, target_keys, expected
+):
+    caplog.set_level(logging.WARNING)
+
+    def _table(keys):
+        return pyarrow.table(
+            {
+                "id": pyarrow.array(keys, type=pyarrow.int64()),
+                "value": ["same"] * len(keys),
+            }
+        )
+
+    module_under_test.generate_report(
+        _row_validation_run_metadata(["value"]),
+        _table(source_keys),
+        _table(target_keys),
+        join_on_fields=("id",),
+        is_value_comparison=True,
+    )
+
+    assert [record.args for record in caplog.records] == expected
+
+
+def test_generate_report_row_validation_composite_keys_are_checked_together(
+    module_under_test, caplog
+):
+    caplog.set_level(logging.WARNING)
+    table = pyarrow.table(
+        {"id": [1, 1, 2], "region": ["a", "b", "a"], "value": [1, 2, 3]}
+    )
+
+    module_under_test.generate_report(
+        _row_validation_run_metadata(["value"]),
+        table,
+        table,
+        join_on_fields=("id", "region"),
+        is_value_comparison=True,
+    )
+
+    assert not caplog.records
+
+
 def test_generate_report_row_validation_does_not_round_float_to_decimal(
     module_under_test,
 ):

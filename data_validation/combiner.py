@@ -320,11 +320,31 @@ def generate_report(
     )
 
 
+def _warn_if_keys_repeat(table: pa.Table, join_keys: list, side: str) -> None:
+    """Warn when row validation keys do not uniquely identify the rows of one side.
+
+    The join pairs every source row with every target row that has the same key, so an
+    identical copy of a row passes: a row loaded twice is reported as two successes.
+    """
+    counts = table.group_by(join_keys).aggregate([([], "count_all")])["count_all"]
+    repeated = pc.filter(counts, pc.greater(counts, 1))
+    if len(repeated) == 0:
+        return
+    logging.warning(
+        "Primary keys do not uniquely identify the %s rows: %d key value(s) are shared "
+        "by %d rows. Extra copies of a row are not reported as failures.",
+        side,
+        len(repeated),
+        pc.sum(repeated).as_py(),
+    )
+
+
 def _join_source_and_target(
     source_table: pa.Table,
     target_table: pa.Table,
     pk_columns,
     join_on_fields,
+    is_value_comparison=False,
 ) -> pa.Table:
     """Rename value columns, align key types with NULL-safe flags, and full-outer-join."""
     source_renamed = source_table.rename_columns(
@@ -362,6 +382,10 @@ def _join_source_and_target(
         target_renamed = target_renamed.append_column(is_null_col, pc.is_null(tgt_col))
 
         join_keys.append(is_null_col)
+
+    if is_value_comparison:
+        _warn_if_keys_repeat(source_renamed, join_keys, consts.RESULT_TYPE_SOURCE)
+        _warn_if_keys_repeat(target_renamed, join_keys, consts.RESULT_TYPE_TARGET)
 
     source_renamed = source_renamed.append_column(
         "__dvt_source_present",
@@ -405,7 +429,7 @@ def join_and_unpivot(
 
     # 2. Rename value columns so they don't collide, then join wide tables on PKs
     aligned = _join_source_and_target(
-        source_table, target_table, pk_columns, join_on_fields
+        source_table, target_table, pk_columns, join_on_fields, is_value_comparison
     )
     num_rows = aligned.num_rows
     slices = []
