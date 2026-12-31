@@ -30,7 +30,7 @@ from data_validation import (
     raw_query,
     util,
 )
-from data_validation.config_manager import ConfigManager
+from data_validation.config_manager import ConfigManager, managed_config_clients
 from data_validation.config_runner import config_runner
 from data_validation.find_tables import find_tables_using_string_matching
 from data_validation.partition_builder import PartitionBuilder
@@ -510,7 +510,8 @@ def run(args) -> None:
     elif getattr(args, "config_dir_json", None):
         store_config_dir(args, config_managers, is_json=True)
     else:
-        run_validations(args, config_managers)
+        with managed_config_clients(config_managers):
+            run_validations(args, config_managers)
 
 
 def run_connection_test(connection_name: str) -> None:

@@ -221,6 +221,28 @@ def test_import(module_under_test):
     assert module_under_test is not None
 
 
+def test_impala_cleanup_continues_after_source_error(module_under_test):
+    source, target = mock.Mock(), mock.Mock()
+    source.name = target.name = "impala"
+    source.close.side_effect = RuntimeError("already disconnected")
+    manager = module_under_test.ConfigManager(SAMPLE_CONFIG, source, target)
+
+    manager.close_client_connections()
+
+    source.close.assert_called_once_with()
+    target.close.assert_called_once_with()
+
+
+def test_impala_shared_by_source_and_target_is_closed_once(module_under_test):
+    client = mock.Mock()
+    client.name = "impala"
+    manager = module_under_test.ConfigManager(SAMPLE_CONFIG, client, client)
+
+    manager.close_client_connections()
+
+    client.close.assert_called_once_with()
+
+
 def test_config_property(module_under_test):
     """Test getting config copy."""
     config_manager = module_under_test.ConfigManager(

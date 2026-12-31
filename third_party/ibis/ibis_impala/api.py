@@ -215,19 +215,10 @@ def update_query_with_limit(query):
 def _get_schema_using_query(self, query):
     # Removing LIMIT 0 around query since it returns no results in Hive
     updated_query = update_query_with_limit(query)
-    cur = self.raw_sql(updated_query)
-    cur.fetchone()
-    cur.description = [
-        (
-            description[0].split(".")[-1] if "." in description[0] else description[0],
-            *description[1:],
-        )
-        for description in cur.description
-    ]
-    ibis_fields = self._adapt_types(cur.description)
-    cur.release()
-
-    return sch.Schema(ibis_fields)
+    with self._safe_raw_sql(updated_query) as cur:
+        cur.fetchone()
+        description = [(col[0].split(".")[-1], *col[1:]) for col in cur.description]
+        return sch.Schema(self._adapt_types(description))
 
 
 def _list_primary_key_columns(self, database: str, table: str) -> list:
@@ -297,7 +288,7 @@ def impala_connect(
         http_path=http_path,
     )
     try:
-        backend.raw_sql("set hive.resultset.use.unique.column.names=false")
+        backend.raw_sql("set hive.resultset.use.unique.column.names=false").close()
     except Exception:
         pass
     return backend

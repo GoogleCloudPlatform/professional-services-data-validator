@@ -65,9 +65,7 @@ class DataValidation(object):
             cached_target_client: Optional client to avoid unnecessary connections,
         """
         self.verbose = verbose
-        self._fresh_connections = not bool(
-            cached_source_client and cached_target_client
-        )
+        self._cached_clients = (cached_source_client, cached_target_client)
 
         # Data Client Management
         self.config = config
@@ -101,8 +99,7 @@ class DataValidation(object):
         return self
 
     def __exit__(self, exc_type, exc_value, exc_traceback):
-        if self._fresh_connections and hasattr(self, "config_manager"):
-            self.config_manager.close_client_connections()
+        self.config_manager.close_client_connections(exclude=self._cached_clients)
 
     # TODO(dhercher) we planned on shifting this to use an Execution Handler.
     # Leaving to to swast on the design of how this should look.
