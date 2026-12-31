@@ -113,16 +113,22 @@ def _align_key_columns(
     src_col, tgt_col = _naive_timestamp_as_utc(src_col, tgt_col)
     if src_col.type != tgt_col.type:
         try:
-            unified = pa.unify_schemas(
-                [
-                    pa.schema([(col_name, src_col.type)]),
-                    pa.schema([(col_name, tgt_col.type)]),
-                ],
-                promote_options="permissive",
-            )
-            common_type = unified.field(col_name).type
-            src_col = pc.cast(src_col, common_type)
-            tgt_col = pc.cast(tgt_col, common_type)
+            # Newer PyArrow unifies int64 and a decimal with too few digits to cast the
+            # int64 column, so integer/decimal pairs are sized here.
+            if pa.types.is_decimal(src_col.type) or pa.types.is_decimal(tgt_col.type):
+                src_col, tgt_col = _safe_decimal_type(src_col, tgt_col)
+            # Other pairs, and decimals needing more than 76 digits, are still unequal.
+            if src_col.type != tgt_col.type:
+                unified = pa.unify_schemas(
+                    [
+                        pa.schema([(col_name, src_col.type)]),
+                        pa.schema([(col_name, tgt_col.type)]),
+                    ],
+                    promote_options="permissive",
+                )
+                common_type = unified.field(col_name).type
+                src_col = pc.cast(src_col, common_type)
+                tgt_col = pc.cast(tgt_col, common_type)
         except (
             pa.ArrowTypeError,
             pa.ArrowInvalid,
