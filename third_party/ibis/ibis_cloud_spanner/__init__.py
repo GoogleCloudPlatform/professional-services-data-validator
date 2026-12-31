@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import re
+import threading
 from typing import Any, Mapping, Optional, Tuple
 
 import ibis.expr.schema as sch
@@ -85,6 +86,13 @@ SPANNER_LIST_BASE_TABLES_QUERY = (
 class Backend(BaseSQLBackend):
     name = "spanner"
     compiler = SpannerCompiler
+    dataset: Optional[str] = None
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Database handles for database ids other than the connected one.
+        self._databases = {}
+        self._databases_lock = threading.Lock()
 
     def do_connect(
         self,
@@ -120,6 +128,7 @@ class Backend(BaseSQLBackend):
             )
 
         self.client, self.instance, self.database_name = handles
+        self._databases = {}
         (
             self.data_instance,
             self.dataset,
@@ -165,13 +174,17 @@ class Backend(BaseSQLBackend):
     def _database_handle(self, database: Optional[str] = None):
         """Return the Database for a Spanner database id, defaults to the connected database.
 
-        The Database created at connect time is reused when possible. Database objects own a
-        session pool and a multiplexed session (with a maintenance thread), creating one per
-        call adds a CreateSession RPC and leaks both.
+        The Database created at connect time is reused when possible, other ids get one
+        cached Database each. Database objects own a session pool and a multiplexed session
+        (with a maintenance thread), creating one per call adds a CreateSession RPC and
+        leaks both.
         """
         if not database or database == self.database_name.database_id:
             return self.database_name
-        return self.instance.database(database)
+        with self._databases_lock:
+            if database not in self._databases:
+                self._databases[database] = self.instance.database(database)
+            return self._databases[database]
 
     def _get_schema_using_query(self, query):
         return schema_from_query(self.database_name, query)
@@ -319,9 +332,9 @@ class Backend(BaseSQLBackend):
 
     def raw_sql(self, query: str, results=False, params=None):
         with self.database_name.snapshot() as snapshot:
-            result = snapshot.execute_sql(query)
+            rows = list(snapshot.execute_sql(query))
 
-        return SpannerCursor(result)
+        return SpannerCursor(rows)
 
     def database(self, name=None):
         if name is None and self.dataset is None:
@@ -335,13 +348,8 @@ class Backend(BaseSQLBackend):
     def set_database(self, name):
         self.data_instance, self.dataset = self._parse_instance_and_dataset(name)
 
-    def dataset(self, database):
-        spanner_client = spanner.Client()
-        instance = spanner_client.instance(self.data_instance)
-        database = instance.database(database)
-
     def exists_database(self, name):
-        return self.instance.database(name).exists()
+        return self._database_handle(name).exists()
 
     def create_table():
         pass
