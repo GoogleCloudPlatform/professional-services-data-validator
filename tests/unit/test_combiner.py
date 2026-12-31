@@ -1019,6 +1019,70 @@ def test_generate_report_with_mismatched_key_types(
     }
 
 
+@pytest.mark.parametrize(
+    ("source_type", "target_type", "expected_type"),
+    [
+        # PyArrow 27 unifies int64 and decimal128(5, 0) as decimal128(18, 0).
+        (pyarrow.int64(), pyarrow.decimal128(5, 0), pyarrow.decimal256(19, 0)),
+        (pyarrow.decimal128(10, 2), pyarrow.int64(), pyarrow.decimal256(21, 2)),
+        (pyarrow.uint64(), pyarrow.decimal128(5, 0), pyarrow.decimal256(20, 0)),
+        (pyarrow.int64(), pyarrow.decimal128(38, 20), pyarrow.decimal256(39, 20)),
+        (
+            pyarrow.decimal128(10, 2),
+            pyarrow.decimal128(10, 4),
+            pyarrow.decimal256(12, 4),
+        ),
+        (
+            pyarrow.decimal128(5, -2),
+            pyarrow.decimal128(5, -3),
+            pyarrow.decimal256(6, -2),
+        ),
+        (pyarrow.int32(), pyarrow.int64(), pyarrow.int64()),
+    ],
+)
+def test_align_key_columns_type(
+    module_under_test, source_type, target_type, expected_type
+):
+    source = pyarrow.chunked_array([[None]], type=source_type)
+    target = pyarrow.chunked_array([[None]], type=target_type)
+
+    source, target = module_under_test._align_key_columns(source, target, "id")
+
+    assert (source.type, target.type) == (expected_type, expected_type)
+
+
+@pytest.mark.parametrize(
+    ("source_type", "source_value"),
+    [
+        (pyarrow.int64(), 2**63 - 1),
+        (pyarrow.uint64(), 2**64 - 1),
+    ],
+)
+def test_generate_report_with_large_integer_and_small_decimal_keys(
+    module_under_test, source_type, source_value
+):
+    """An integer key too large for the decimal key's type must be reported exactly."""
+    source = pyarrow.table(
+        {"id": pyarrow.array([source_value, 1], source_type), "count": [1, 1]}
+    )
+    target = pyarrow.table(
+        {
+            "id": pyarrow.array([decimal.Decimal(1)], pyarrow.decimal128(5, 0)),
+            "count": [1],
+        }
+    )
+    report = module_under_test.generate_report(
+        _grouped_count_run_metadata(), source, target, join_on_fields=("id",)
+    )
+    assert {
+        row[consts.GROUP_BY_COLUMNS]: row[consts.VALIDATION_STATUS]
+        for row in report.to_pylist()
+    } == {
+        f'{{"id": "{source_value}"}}': consts.VALIDATION_STATUS_FAIL,
+        '{"id": "1"}': consts.VALIDATION_STATUS_SUCCESS,
+    }
+
+
 @pytest.mark.parametrize("binary_type", [pyarrow.binary(), pyarrow.large_binary()])
 def test_generate_report_with_binary_join_keys(module_under_test, binary_type):
     """Non-UTF-8 binary join keys must join cleanly and format as hex, without b''/NULL collision."""
