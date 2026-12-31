@@ -327,7 +327,6 @@ def configure_arg_parser():
     _configure_connection_parser(subparsers)
     _configure_find_tables(subparsers)
     _configure_raw_query(subparsers)
-    _configure_beta_parser(subparsers)
     _configure_partition_parser(subparsers)
     return parser
 
@@ -416,24 +415,6 @@ def _configure_partition_parser(subparsers):
         "--target-query",
         "-tq",
         help="Target sql query",
-    )
-
-
-def _configure_beta_parser(subparsers):
-    """Configure beta commands for the parser."""
-    connection_parser = subparsers.add_parser(
-        "beta", help="Run a Beta command for new utilities and features."
-    )
-    beta_subparsers = connection_parser.add_subparsers(dest="beta_cmd")
-
-    _configure_validate_parser(beta_subparsers)
-    _configure_deploy(beta_subparsers)
-
-
-def _configure_deploy(subparsers):
-    """Configure arguments for deploying as a service."""
-    subparsers.add_parser(
-        "deploy", help="Deploy Data Validation as a Service (w/ Flask)"
     )
 
 

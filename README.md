@@ -760,24 +760,12 @@ data-validation find-tables --source-conn source --target-conn target \
     --score-cutoff 1
 ```
 
-### Using Beta CLI Features
+### Running DVT as a Service
 
-There may be occasions we want to release a new CLI feature under a Beta flag.
-Any features under Beta may or may not make their way to production. However, if
-there is a Beta feature you wish to use than it can be accessed using the
-following.
+DVT does not include a web service. To run it behind an HTTP endpoint, adapt one of these samples:
 
-```
-data-validation beta --help
-```
-
-#### [Beta] Deploy Data Validation as a Local Service
-
-If you wish to use Data Validation as a Flask service, the following command
-will help. This same logic is also expected to be used for Cloud Run, Cloud
-Functions, and other deployment services.
-
-`data-validation beta deploy`
+- [Cloud Run](https://github.com/GoogleCloudPlatform/professional-services-data-validator/tree/develop/samples/cloud_run)
+- [Cloud Functions](https://github.com/GoogleCloudPlatform/professional-services-data-validator/tree/develop/samples/cloud_functions)
 
 ## Validation Logic
 ### Aggregated Fields

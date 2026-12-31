@@ -168,11 +168,6 @@ FIND_TABLES_ARGS = {
     "log_level": "INFO",
     "command": "find-tables",
 }
-DEPLOY_ARGS = {
-    "verbose": False,
-    "log_level": "INFO",
-    "command": "deploy",
-}
 GENERATE_PARTITIONS_CONFIG = {
     "verbose": False,
     "log_level": "INFO",
@@ -499,17 +494,6 @@ def test_successful_generate_partitions_with_mocked_partition_builder(
     main.main()
     mock_args.assert_called_once()
     mock_build.assert_called_once()
-    mock_run.assert_called_once()
-
-
-@mock.patch("data_validation.app.app.run")
-@mock.patch(
-    "argparse.ArgumentParser.parse_args",
-    return_value=argparse.Namespace(**DEPLOY_ARGS),
-)
-def test_successful_deploy_with_mocked_app_run(mock_args, mock_run):
-    main.main()
-    mock_args.assert_called_once()
     mock_run.assert_called_once()
 
 
