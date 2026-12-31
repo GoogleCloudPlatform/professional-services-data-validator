@@ -32,6 +32,7 @@ SUPPORTS_SORT_BY_RANDOM = [
     "redshift",
     "snowflake",
     "spanner",
+    "spanner_postgres",
     "sybase",
 ]
 

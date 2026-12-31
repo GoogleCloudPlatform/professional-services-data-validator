@@ -57,7 +57,7 @@ except Exception:
 _MAX_EXACT_FLOAT_INT = 2**53
 
 
-def _unify_record_batches(batches):
+def unify_record_batches(batches):
     """Unify schemas across multiple inferred RecordBatches when batch types differ."""
     if len(batches) <= 1 or all(b.schema == batches[0].schema for b in batches[1:]):
         return batches[0].schema, batches
@@ -186,7 +186,7 @@ def _sql_to_pyarrow_batches(
         )
     )
     if batches:
-        out_schema, batches = _unify_record_batches(batches)
+        out_schema, batches = unify_record_batches(batches)
     else:
         out_schema = schema.to_pyarrow()
     return pa.ipc.RecordBatchReader.from_batches(out_schema, batches)

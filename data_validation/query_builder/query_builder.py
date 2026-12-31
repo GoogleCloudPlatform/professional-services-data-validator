@@ -264,6 +264,10 @@ class FilterField(object):
             else:
                 dt_str = v.strftime("%Y-%m-%d")
                 return f"TO_DATE('{dt_str}', 'YYYY-MM-DD')"
+        elif backend_name == "spanner_postgres" and isinstance(v, datetime.datetime):
+            if v.tzinfo is None:
+                v = v.replace(tzinfo=datetime.timezone.utc)
+            return f"'{str(v)}'::timestamptz"
         else:
             return f"'{str(v)}'"
 
