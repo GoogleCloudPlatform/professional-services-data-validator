@@ -35,6 +35,7 @@ from data_validation import (
     state_manager,
     validation_runner,
 )
+from data_validation.config_manager import managed_config_clients
 from data_validation.partition_builder import PartitionBuilder
 
 if TYPE_CHECKING:
@@ -134,11 +135,7 @@ def null_not_null_assertions(df):
 
 
 def run_test_from_cli_args(args: "Namespace") -> "DataFrame":
-    config_managers = main.build_config_managers_from_args(args)
-    assert len(config_managers) == 1
-    config_manager = config_managers[0]
-    validator = data_validation.DataValidation(config_manager.config, verbose=False)
-    return validator.execute()
+    return run_tests_from_cli_args(args)[0]
 
 
 def run_tests_from_cli_args(
@@ -146,15 +143,17 @@ def run_tests_from_cli_args(
     expected_config_managers: int = 1,
 ) -> list:
     """Multi test version of run_test_from_cli_args()"""
-    config_managers = main.build_config_managers_from_args(args)
-    assert (
-        len(config_managers) == expected_config_managers
-    ), f"Expected {expected_config_managers} but found: {len(config_managers)}"
-    dfs = []
-    for config_manager in config_managers:
-        validator = data_validation.DataValidation(config_manager.config, verbose=False)
-        dfs.append(validator.execute())
-    return dfs
+    with managed_config_clients(main.build_config_managers_from_args(args)) as managers:
+        assert (
+            len(managers) == expected_config_managers
+        ), f"Expected {expected_config_managers} but found: {len(managers)}"
+        dfs = []
+        for manager in managers:
+            with data_validation.DataValidation(
+                manager.config, verbose=False
+            ) as validator:
+                dfs.append(validator.execute())
+        return dfs
 
 
 def row_validation_many_columns_test(

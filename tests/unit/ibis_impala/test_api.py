@@ -24,6 +24,21 @@ def module_under_test():
     return api
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_schema_lookup_returns_cursor_to_pool(module_under_test, fail):
+    backend = module_under_test.ImpalaBackend()
+    cursor = mock.Mock(description=[("t.id", "INT")])
+    with mock.patch.object(backend, "raw_sql", return_value=cursor):
+        if fail:
+            cursor.fetchone.side_effect = RuntimeError("fetch failed")
+            with pytest.raises(RuntimeError, match="fetch failed"):
+                backend._get_schema_using_query("SELECT id FROM broken")
+        else:
+            schema = backend._get_schema_using_query("SELECT id FROM t")
+            assert schema.names == ("id",)
+    cursor.close.assert_called_once_with()
+
+
 def test_impala_connect_string_options(module_under_test):
     """Options from "connections add" are strings, check they reach impyla in their real type."""
     with mock.patch("ibis.impala.connect") as mock_connect:
@@ -36,6 +51,7 @@ def test_impala_connect_string_options(module_under_test):
             use_http_transport="true",
         )
     kwargs = mock_connect.call_args.kwargs
+    mock_connect.return_value.raw_sql.return_value.close.assert_called_once_with()
     assert kwargs["port"] == 10000
     assert kwargs["timeout"] == 30
     assert kwargs["pool_size"] == 4

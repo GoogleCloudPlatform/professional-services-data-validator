@@ -243,6 +243,21 @@ def test_config_files_default_is_serial(mock_executor, mock_build, mock_run):
     mock_executor.assert_not_called()
 
 
+@mock.patch("data_validation.config_runner.run_validations")
+@mock.patch("data_validation.config_runner.build_config_managers_from_yaml")
+def test_single_file_releases_shared_clients_on_failure(mock_build, mock_run):
+    args = argparse.Namespace(**CONFIG_RUNNER_ARGS_1)
+    managers = [mock.Mock(), mock.Mock()]
+    mock_build.return_value = managers
+    mock_run.side_effect = ValueError("execution failed")
+
+    with pytest.raises(ValueError, match="execution failed"):
+        config_runner.config_runner(args)
+
+    managers[0].close_client_connections.assert_called_once_with()
+    managers[1].close_client_connections.assert_not_called()
+
+
 @pytest.mark.parametrize("concurrency", [1, 2])
 @mock.patch("data_validation.config_runner.run_validations")
 @mock.patch("data_validation.config_runner.build_config_managers_from_yaml")

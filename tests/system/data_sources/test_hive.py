@@ -80,8 +80,8 @@ HIVE_CONFIG = {
 
 
 def test_count_validator():
-    validator = data_validation.DataValidation(HIVE_CONFIG, verbose=True)
-    df = validator.execute()
+    with data_validation.DataValidation(HIVE_CONFIG, verbose=True) as validator:
+        df = validator.execute()
     assert int(df["source_agg_value"][0]) > 0
     assert df["source_agg_value"][0] == df[consts.TARGET_AGG_VALUE][0]
 

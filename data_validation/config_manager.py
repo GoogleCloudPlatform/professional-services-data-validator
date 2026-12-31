@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import copy
+from contextlib import contextmanager
 import logging
 from typing import TYPE_CHECKING, Dict, List, Optional, Union, Tuple
 
@@ -47,6 +48,16 @@ def check_mssql_random_row_batch_size(
             )
             return max_mssql_rows
     return batch_size
+
+
+@contextmanager
+def managed_config_clients(config_managers):
+    """Release the single client pair shared by a batch from CLI args or YAML."""
+    try:
+        yield config_managers
+    finally:
+        if config_managers and hasattr(config_managers[0], "close_client_connections"):
+            config_managers[0].close_client_connections()
 
 
 class ConfigManager(object):
@@ -171,21 +182,21 @@ class ConfigManager(object):
                 self._target_raw_data_types = {}
         return self._target_raw_data_types
 
-    def close_client_connections(self):
-        """Attempt to clean up any source/target connections, based on the client types.
-
-        Not all clients are covered here, we at least have Oracle and PostgreSQL for which we
-        have seen connections being accumulated.
-        https://github.com/GoogleCloudPlatform/professional-services-data-validator/issues/1195
-        """
-        try:
-            if self.source_client and self.source_client.name in ("oracle", "postgres"):
-                self.source_client.con.dispose()
-            if self.target_client and self.target_client.name in ("oracle", "postgres"):
-                self.target_client.con.dispose()
-        except Exception as exc:
-            # No need to reraise, we can silently fail if exiting throws up an issue.
-            logging.warning("Exception closing connections: %s", str(exc))
+    def close_client_connections(self, *, exclude=()):
+        """Best-effort cleanup without closing clients borrowed from the caller."""
+        seen = {id(client) for client in exclude}
+        for client in (self.source_client, self.target_client):
+            if client is None or id(client) in seen:
+                continue
+            seen.add(id(client))
+            try:
+                if client.name in ("oracle", "postgres"):
+                    client.con.dispose()
+                elif client.name == "impala":
+                    # Hive also uses the Impala backend and its pooled sessions.
+                    client.close()
+            except Exception as exc:
+                logging.warning("Exception closing connection: %s", exc)
 
     @property
     def validation_type(self):

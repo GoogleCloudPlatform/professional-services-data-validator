@@ -78,6 +78,53 @@ def test_run_validation_exception_handling(mock_data_validation):
     assert isinstance(exc_info.value.__cause__, ValueError)
 
 
+def test_cli_closes_fresh_impala_clients_and_keeps_cached_target_until_done():
+    from argparse import Namespace
+
+    from data_validation import __main__ as main
+    from data_validation.config_manager import ConfigManager
+
+    shared, target = mock.Mock(), mock.Mock()
+    first, second = mock.Mock(), mock.Mock()
+    shared.name = first.name = second.name = "impala"
+    target.name = "postgres"
+    config = {
+        consts.CONFIG_TYPE: "Column",
+        consts.CONFIG_SOURCE_CONN: {"type": "Impala"},
+        consts.CONFIG_TABLE_NAME: "trips",
+    }
+    managers = [ConfigManager(config, shared, target) for _ in range(2)]
+    args = Namespace(
+        config_file=None, config_file_json=None, dry_run=False, verbose=False
+    )
+
+    def execute(validator):
+        shared.close.assert_not_called()
+        target.con.dispose.assert_not_called()
+        if validator.config_manager.source_client is second:
+            first.close.assert_called_once_with()
+            raise ValueError("second failed")
+
+    with (
+        mock.patch.object(
+            main, "build_config_managers_from_args", return_value=managers
+        ),
+        mock.patch(
+            "data_validation.clients.get_data_client", side_effect=[first, second]
+        ),
+        mock.patch("data_validation.data_validation.ValidationBuilder"),
+        mock.patch("data_validation.data_validation.SchemaValidation"),
+        mock.patch.object(ConfigManager, "get_result_handler"),
+        mock.patch.object(validation_runner.DataValidation, "execute", execute),
+        pytest.raises(exceptions.ValidationException, match="second failed"),
+    ):
+        main.run(args)
+
+    second.close.assert_called_once_with()
+    shared.close.assert_called_once_with()
+    target.con.dispose.assert_called_once_with()
+
+
 def _config_managers(*tables):
     managers = []
     for table in tables:

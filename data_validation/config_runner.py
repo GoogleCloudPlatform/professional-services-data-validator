@@ -24,7 +24,7 @@ from data_validation import (
     exceptions,
     state_manager,
 )
-from data_validation.config_manager import ConfigManager
+from data_validation.config_manager import ConfigManager, managed_config_clients
 from data_validation.validation_runner import run_validations
 
 
@@ -61,6 +61,13 @@ def _get_kube_completions_task_count():
     return job_count
 
 
+def _run_config_file(args, file):
+    with managed_config_clients(
+        build_config_managers_from_yaml(args, file)
+    ) as managers:
+        run_validations(args, managers)
+
+
 def _run_config_files(args, config_file_names: list):
     """Run the validations held in each file with bounded optional concurrency.
 
@@ -69,14 +76,12 @@ def _run_config_files(args, config_file_names: list):
     """
 
     def run_config_file(file):
-        config_managers = []
         try:
             logging.info(
                 "Currently running the validation for YAML file: %s",
                 file,
             )
-            config_managers = build_config_managers_from_yaml(args, file)
-            run_validations(args, config_managers)
+            _run_config_file(args, file)
         except Exception as e:
             logging.error(
                 "Error '%s' occurred while running config file %s. Skipping it for now.",
@@ -85,11 +90,6 @@ def _run_config_files(args, config_file_names: list):
                 exc_info=True,
             )
             return False
-        finally:
-            if config_managers and hasattr(
-                config_managers[0], "close_client_connections"
-            ):
-                config_managers[0].close_client_connections()
         return True
 
     concurrency = getattr(args, "concurrency", 1)
@@ -196,8 +196,7 @@ def config_runner(args):
             )
             setattr(args, "config_dir", None)
             setattr(args, "config_file", config_file_path)
-            config_managers = build_config_managers_from_yaml(args, config_file_path)
-            run_validations(args, config_managers)
+            _run_config_file(args, config_file_path)
         else:
             if args.kube_completions:
                 logging.warning(
@@ -211,8 +210,7 @@ def config_runner(args):
                 "--kube-completions or -kc specified, which requires a config directory, however a specific config file is provided."
             )
         config_file_path = cli_tools.get_arg_config_file(args)
-        config_managers = build_config_managers_from_yaml(args, config_file_path)
-        run_validations(args, config_managers)
+        _run_config_file(args, config_file_path)
 
 
 def build_config_managers_from_yaml(args, config_file_path):
