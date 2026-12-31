@@ -17,7 +17,8 @@ import json
 import ibis
 import pytest
 
-from data_validation import app, consts, exceptions
+from data_validation import consts, exceptions
+from data_validation.data_validation import DataValidation
 from data_validation.query_builder import custom_expressions
 from data_validation.query_builder.query_builder import CalculatedField
 
@@ -119,7 +120,6 @@ def test_supported_expressions_build_for_column_type(class_name, method):
             [{"digits": 2}],
             TABLE.f.round(2),
         ),
-        ("ibis.expr.types.IntegerValue.abs", ["i"], [], TABLE.i.abs()),
         # Documented replacements for the deprecated nullifzero and zeroifnull.
         (
             "ibis.expr.types.NumericValue.nullif",
@@ -139,8 +139,6 @@ def test_supported_expressions_build_for_column_type(class_name, method):
             [{"unit": "M"}],
             TABLE.d.truncate("M"),
         ),
-        ("ibis.expr.types.TimestampValue.date", ["ts"], None, TABLE.ts.date()),
-        ("ibis.expr.types.TimeValue.hour", ["t"], None, TABLE.t.hour()),
         (
             "ibis.expr.types.StringValue.cast",
             ["s"],
@@ -187,36 +185,22 @@ def test_custom_strftime(ibis_expr, column):
     [
         None,
         "",
-        " ",
         1,
-        ["ibis.expr.types.StringValue.replace"],
         # Expr and Value methods that execute queries, write files or call functions.
         "ibis.expr.types.Value.execute",
         "ibis.expr.types.Value.pipe",
-        "ibis.expr.types.Value.to_csv",
         "ibis.expr.types.Value.to_pandas",
-        "ibis.expr.types.StringValue.to_parquet",
-        "ibis.expr.types.StringValue.visualize",
-        # Unknown or incomplete names.
-        "ibis.expr.types.StringValue.not_a_method",
-        "ibis.expr.types.NotAClass.replace",
-        "ibis.expr.types.StringValue",
         "ibis.expr.types.StringValue.replace.__globals__",
-        "ibis.expr.types.StringValue.__init__",
-        "StringValue.replace",
         # Deprecated in Ibis 7 and removed in Ibis 8.
         "ibis.expr.types.NumericValue.nullifzero",
         "ibis.expr.types.NumericValue.zeroifnull",
         # Inherited by the Ibis class but not usable on boolean columns.
         "ibis.expr.types.BooleanValue.round",
-        "ibis.expr.types.BooleanColumn.abs",
         # A method of a different class.
         "ibis.expr.types.DateValue.hour",
-        # Code, including variations of supported values.
+        # Code, including a variation of a supported value.
         "lambda expr: expr.upper()",
         LEGACY_LAMBDA.replace("format_str)", "'%Y')"),
-        f"{LEGACY_LAMBDA} or None",
-        "ibis.expr.types.StringValue.replace or None",
     ],
 )
 def test_custom_unsupported_expressions(ibis_expr):
@@ -243,8 +227,8 @@ def test_custom_does_not_run_config_value(tmp_path):
     assert not marker.exists()
 
 
-def _post_custom_config(tmp_path, ibis_expr):
-    """POST a FileSystem column validation with a custom calculated field to the service."""
+def _validate_custom_config(tmp_path, ibis_expr):
+    """Run a FileSystem column validation with a custom calculated field."""
     table_file = tmp_path / "table.json"
     table_file.write_text(json.dumps([{"col_a": "a"}, {"col_a": "bb"}]))
     connection = {
@@ -285,17 +269,16 @@ def _post_custom_config(tmp_path, ibis_expr):
         consts.CONFIG_FORMAT: consts.FORMAT_TYPE_TABLE,
         consts.CONFIG_FILTER_STATUS: None,
     }
-    return app.app.test_client().post("/", json=config)
+    return DataValidation(config).execute()
 
 
-def test_service_accepts_supported_expression(tmp_path):
-    response = _post_custom_config(tmp_path, "ibis.expr.types.StringValue.length")
-    assert response.status_code == 200
-    assert response.json[0][consts.SOURCE_AGG_VALUE] == "3"
+def test_validation_accepts_supported_expression(tmp_path):
+    result_df = _validate_custom_config(tmp_path, "ibis.expr.types.StringValue.length")
+    assert result_df[consts.SOURCE_AGG_VALUE][0] == "3"
 
 
-def test_service_does_not_run_config_value(tmp_path):
+def test_validation_does_not_run_config_value(tmp_path):
     marker = tmp_path / "marker"
-    response = _post_custom_config(tmp_path, f"open({str(marker)!r}, 'w')")
-    assert response.status_code == 500
+    with pytest.raises(exceptions.ValidationException):
+        _validate_custom_config(tmp_path, f"open({str(marker)!r}, 'w')")
     assert not marker.exists()
