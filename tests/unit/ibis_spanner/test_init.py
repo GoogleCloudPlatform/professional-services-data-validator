@@ -14,6 +14,8 @@
 
 """Unit tests for the Spanner Ibis backend in third_party/ibis/ibis_cloud_spanner."""
 
+from concurrent.futures import ThreadPoolExecutor
+import time
 from unittest import mock
 
 from google.cloud.spanner_v1 import param_types
@@ -315,3 +317,101 @@ def test_list_tables_like(mock_client_class, method):
     )
 
     assert getattr(ibis_client, method)(like="dvt_.*_vw") == ["dvt_core_types_vw"]
+
+
+def _connect_with_distinct_databases(mock_client_class):
+    """Connect, then make instance.database() return a new mock for every call."""
+    _mock_spanner_client(mock_client_class, [["GOOGLE_STANDARD_SQL"]])
+    ibis_client = clients.get_data_client(SPANNER_CONN_CONFIG)
+    mock_instance = mock_client_class.return_value.instance.return_value
+    mock_instance.database.reset_mock()
+    mock_instance.database.side_effect = lambda database_id: mock.MagicMock()
+    return ibis_client, mock_instance
+
+
+@pytest.mark.parametrize("method", ["list_tables", "dvt_list_tables"])
+@mock.patch("third_party.ibis.ibis_cloud_spanner.spanner.Client")
+def test_other_database_handle_is_cached(mock_client_class, method):
+    """One Database per database id, however many calls use it."""
+    ibis_client, mock_instance = _connect_with_distinct_databases(mock_client_class)
+
+    getattr(ibis_client, method)(database="other-database")
+    getattr(ibis_client, method)(database="other-database")
+    ibis_client.exists_table("dvt_core_types", database="other-database")
+    ibis_client.exists_database("other-database")
+    ibis_client.exists_database("third-database")
+
+    assert mock_instance.database.call_args_list == [
+        mock.call("other-database"),
+        mock.call("third-database"),
+    ]
+
+
+@mock.patch("third_party.ibis.ibis_cloud_spanner.spanner.Client")
+def test_exists_database_reuses_connected_database(mock_client_class):
+    ibis_client, mock_instance = _connect_with_distinct_databases(mock_client_class)
+
+    ibis_client.exists_database(SPANNER_CONN_CONFIG["database_id"])
+
+    ibis_client.database_name.exists.assert_called_once_with()
+    mock_instance.database.assert_not_called()
+
+
+@mock.patch("third_party.ibis.ibis_cloud_spanner.spanner.Client")
+def test_concurrent_calls_open_one_database(mock_client_class):
+    ibis_client, mock_instance = _connect_with_distinct_databases(mock_client_class)
+
+    def slow_database(database_id):
+        # Long enough for every thread to miss the cache if nothing serialises them.
+        time.sleep(0.05)
+        return mock.MagicMock()
+
+    mock_instance.database.side_effect = slow_database
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        list(executor.map(ibis_client.exists_database, ["other-database"] * 4))
+
+    mock_instance.database.assert_called_once_with("other-database")
+
+
+@mock.patch("third_party.ibis.ibis_cloud_spanner.spanner.Client")
+def test_reconnect_drops_cached_databases(mock_client_class):
+    """Cached handles belong to the instance they were opened on."""
+    ibis_client, mock_instance = _connect_with_distinct_databases(mock_client_class)
+    ibis_client.exists_database("other-database")
+    new_instance = mock.MagicMock()
+    connected = mock.MagicMock()
+    connected.database_id = "my-database"
+    connected.snapshot.return_value.__enter__.return_value.execute_sql.return_value = (
+        iter([["GOOGLE_STANDARD_SQL"]])
+    )
+
+    ibis_client.do_connect(
+        "my-instance",
+        "my-database",
+        client=mock.MagicMock(),
+        instance=new_instance,
+        database=connected,
+    )
+    ibis_client.exists_database("other-database")
+
+    new_instance.database.assert_called_once_with("other-database")
+
+
+@mock.patch("third_party.ibis.ibis_cloud_spanner.spanner.Client")
+def test_raw_sql_reads_rows_before_the_snapshot_closes(mock_client_class):
+    mock_snapshot = _mock_spanner_client(mock_client_class, [["GOOGLE_STANDARD_SQL"]])
+    ibis_client = clients.get_data_client(SPANNER_CONN_CONFIG)
+    snapshot_context = ibis_client.database_name.snapshot.return_value
+    closed = []
+    snapshot_context.__exit__.side_effect = lambda *args: closed.append(True)
+
+    def rows():
+        assert not closed, "rows read after the snapshot was closed"
+        yield [1]
+
+    mock_snapshot.execute_sql.return_value = rows()
+
+    cursor = ibis_client.raw_sql("SELECT 1")
+
+    assert cursor.fetchall() == [[1]]
