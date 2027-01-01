@@ -13,10 +13,14 @@
 # limitations under the License.
 
 import ibis.expr.datatypes as dt
-from ibis.backends.snowflake.datatypes import SnowflakeType
-from snowflake.sqlalchemy import BINARY, NUMBER
+import pytest
 
-import third_party.ibis.ibis_snowflake.datatypes  # noqa: F401
+pytest.importorskip("snowflake.sqlalchemy", reason="No Snowflake driver")
+
+from ibis.backends.snowflake.datatypes import SnowflakeType  # noqa: E402
+from snowflake.sqlalchemy import BINARY, NUMBER  # noqa: E402
+
+import third_party.ibis.ibis_snowflake.datatypes  # noqa: E402,F401
 
 
 def test_snowflake_number_maps_to_decimal():
