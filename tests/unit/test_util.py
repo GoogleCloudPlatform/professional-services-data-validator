@@ -173,6 +173,7 @@ def test_split_not_in_quotes(
         ({"a": 123}, {"a": 123}),
         ('{"a": 123}', {"a": 123}),
         ("{'a': 123}", {"a": 123}),
+        ("{\"a\": \"o'brien\"}", {"a": "o'brien"}),
     ],
 )
 def test_dvt_config_string_to_dict(module_under_test, test_input: str, expected):
