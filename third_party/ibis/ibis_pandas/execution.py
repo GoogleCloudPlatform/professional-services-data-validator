@@ -123,3 +123,22 @@ def execute_cast_series_string(op, data, type, **kwargs):
     if op.arg.dtype.is_binary():
         return data.map(lambda x: x.hex() if isinstance(x, (bytes, bytearray)) else x)
     return data.astype(pandas_constants.IBIS_TYPE_TO_PANDAS_TYPE[type])
+
+
+# Lower case strings that are cast to boolean, any other string becomes NULL.
+_STRING_TO_BOOLEAN = {
+    **dict.fromkeys(["true", "t", "yes", "y", "1"], True),
+    **dict.fromkeys(["false", "f", "no", "n", "0"], False),
+}
+
+
+@execute_node.register(ops.Cast, pd.Series, dt.Boolean)
+def execute_cast_series_boolean(op, data, type, **kwargs):
+    """Cast a Pandas Series to boolean, keeping NULLs.
+
+    This specializes the cast operation because astype("bool") casts None to False, NaN
+    and any non-empty string, including "false", to True, and raises an error for pd.NA.
+    """
+    if op.arg.dtype.is_string():
+        return data.str.lower().map(_STRING_TO_BOOLEAN).astype("boolean")
+    return data.map(bool, na_action="ignore").astype("boolean")
