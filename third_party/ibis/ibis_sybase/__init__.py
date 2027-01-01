@@ -102,6 +102,11 @@ class Backend(BaseAlchemyBackend):
 
         @sa.event.listens_for(engine, "connect")
         def connect(dbapi_connection, connection_record):
+            # FreeTDS loses the scale of Sybase decimals on binary fetches.
+            if hasattr(dbapi_connection, "decimal_mode"):
+                dbapi_connection.decimal_mode = "text"
+            elif hasattr(dbapi_connection, "fetch_decimal_as_string"):
+                dbapi_connection.fetch_decimal_as_string = True
             with dbapi_connection.cursor() as cur:
                 cur.execute("SET DATEFIRST 1")
 
