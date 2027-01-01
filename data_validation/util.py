@@ -72,6 +72,13 @@ def dvt_config_string_to_dict(config_string: str) -> dict:
     if isinstance(config_string, dict):
         return config_string
     try:
+        return json.loads(config_string)
+    except json.JSONDecodeError:
+        pass
+    try:
+        # Single-quoted dicts are accepted for convenience. Only rewrite
+        # quotes after strict JSON has failed, so an apostrophe inside a
+        # double-quoted value (e.g. a password) is left untouched.
         param_dict = json.loads(config_string.replace("'", '"'))
         return param_dict
     except json.JSONDecodeError as exc:
