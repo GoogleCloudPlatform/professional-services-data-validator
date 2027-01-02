@@ -71,7 +71,8 @@ The CLI is the main interface to use this tool and it has several different
 commands which can be used to create and run validations. DVT is designed to run in
 an environment connected to GCP services, specifically, BigQuery, GCS and Secret manager.
 If DVT is being run on-premises or in an environment with restricted access to GCP services, see
-[running DVT at on-prem](#running-dvt-at-on-prem). Below are the command syntax and options for running validations.
+[running DVT at on-prem](#running-dvt-at-on-prem). See [Google Cloud permissions](#google-cloud-permissions) for the
+permissions these services need. Below are the command syntax and options for running validations.
 
 Alternatives to running DVT in the CLI include deploying DVT to Cloud Run, Cloud Functions, or Airflow
 ([Examples Here](https://github.com/GoogleCloudPlatform/professional-services-data-validator/tree/develop/samples)). See the [Validation Logic](https://github.com/GoogleCloudPlatform/professional-services-data-validator#validation-logic) section
@@ -578,6 +579,26 @@ Notes:
 
 #### Random Row Validation
 Data Validation Tool supports validating a subset of random rows across two tables. We recommend that this feature be used for fewer than 10,000 rows with a single primary key and fewer than 1,000 rows with composite primary keys. Please review the [Random Row Validation](docs/random_row_validation.md) page for more details.
+
+#### Google Cloud permissions
+The user or service account running DVT needs the permissions below for the services it uses. The roles in parentheses
+are predefined roles that include them. The permissions to read BigQuery and Spanner tables are listed in [Connections](docs/connections.md).
+
+To store validation results in BigQuery:
+* bigquery.datasets.get (BigQuery Data Editor) on the dataset
+* bigquery.tables.get (BigQuery Data Editor) on the results table
+* bigquery.tables.updateData (BigQuery Data Editor) on the results table
+
+To keep connections, validation configs, allow lists or query files in GCS, on the bucket:
+* storage.objects.get (Storage Object Viewer) to read files.
+* storage.objects.list (Storage Object Viewer) to list connections or configs and to use a config directory.
+* storage.objects.create (Storage Object User) to save connections and configs.
+* storage.objects.delete (Storage Object User) to overwrite files and delete connections.
+
+To use connections that reference secrets in Secret Manager, on each secret:
+* secretmanager.versions.access (Secret Manager Secret Accessor)
+
+If access to a secret is denied, DVT does not report an error and uses the secret name itself as the value.
 
 #### Running DVT at on-prem
 On-premises environments can have limited access to GCP services. DVT supports using BigQuery for storing validation results, GCS for storage and

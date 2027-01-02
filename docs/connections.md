@@ -151,8 +151,7 @@ BigQuery is a [Client based API](https://docs.cloud.google.com/docs/quotas/quota
 
 ### If you plan to store validation results in BigQuery
 
-* bigquery.tables.update (BigQuery Data Editor)
-* bigquery.tables.updateData (BigQuery Data Editor)
+See [Google Cloud permissions](../README.md#google-cloud-permissions).
 
 ## Google Spanner
 
